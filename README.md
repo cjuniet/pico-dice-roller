@@ -10,6 +10,11 @@ anti-aliased rendering. You can hold some dice and reroll the rest.
 |---|---|
 | ![Setup screen](docs/setup.png) | ![Roll screen](docs/roll.png) |
 
+All the dice, as drawn on the display (D8 and up show their lowest and highest
+faces; the highest face of a number die is red):
+
+![All dice types and their faces](docs/dice.png)
+
 ## Controls
 
 ```
@@ -32,13 +37,15 @@ red, and setup shows every die on it. A D100 rolls a single number from 1 to
 100.
 
 The other types use symbols, so nothing depends on a language. The D2 is a coin
-showing an up or down arrow. A Fate die (DF) shows +, − or a blank face, each a
-third of the time. The rock-paper-scissors die shows a stone, a sheet of paper
-or scissors. For these, setup shows the faces in turn.
+showing 👍 or 👎. A Fate die (DF) shows +, − or a blank face, each a
+third of the time. The rock-paper-scissors die shows the hand gestures ✊ ✋ ✌
+(rock, paper, scissors). For these, setup shows the faces in turn.
 
 The dice count and type are kept in flash and survive a power cycle. The backlight
-dims after 10 seconds without a button press, and the next press brightens it
-again.
+dims after a minute without a button press, and the next press brightens it
+again. After five minutes the screen goes off (stand-by: backlight off, panel
+asleep). The next press only wakes it, so nothing changes while the screen was
+dark.
 
 ## Building
 
@@ -105,10 +112,15 @@ After each roll, it prints the frame count and the drawing time per frame.
   coverage masks, which are computed once and cached. Polygon masks store full
   rows as spans, so only edge pixels are blended.
 - **Numbers and symbols.** Digits come from the Hershey "sans" stroke font
-  bundled with pimoroni-pico. The arrows and the rock-paper-scissors pictograms
-  are defined in the same stroke format in `main.cpp`. All are drawn as thick
-  round-ended strokes with anti-aliasing, and the glyphs a roll can show are
-  built before the dice start tumbling.
+  bundled with pimoroni-pico, drawn as thick round-ended strokes with
+  anti-aliasing. The coin and rock-paper-scissors hands are bitmaps in
+  `emoji.h`, scaled down to the die size on the Pico. All of these are built before the dice
+  start tumbling.
+- **Emoji bitmaps.** `emoji.h` is generated, and committed so building needs
+  neither Python nor the font. To regenerate it, download `NotoEmoji[wght].ttf`
+  from [google/fonts](https://github.com/google/fonts/tree/main/ofl/notoemoji)
+  and run `python3 tools/gen_emoji.py path/to/NotoEmoji[wght].ttf > emoji.h`
+  (needs Pillow).
 - **Felt background.** A dithered vertical gradient with a little noise,
   rendered once at startup.
 - **Settings.** The dice count and type are stored in the flash sector at
@@ -118,3 +130,10 @@ After each roll, it prints the frame count and the drawing time per frame.
   ever grows into that sector.
 - **No tearing control.** The Pico Display doesn't connect the panel's sync
   signal, so frames can't be synchronised with the panel's refresh.
+
+## Credits
+
+The coin and rock-paper-scissors hands are rendered from
+[Noto Emoji](https://github.com/googlefonts/noto-emoji), Copyright 2013 Google
+LLC, licensed under the
+[SIL Open Font License 1.1](https://openfontlicense.org).
