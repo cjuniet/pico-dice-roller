@@ -1,1 +1,13 @@
+# Build output
 /build/
+/build-*/
+
+# Editors and tools
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+*.swp
+
+# macOS
+.DS_Store
