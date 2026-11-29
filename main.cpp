@@ -1,11 +1,12 @@
-// dice - 6-sided dice roller for Raspberry Pi Pico + Pimoroni Pico Display.
+// dice - dice roller (D2 to D100, Fate, rock-paper-scissors) for Raspberry Pi
+// Pico + Pimoroni Pico Display.
 // C++ port of dice/dice.py: same screens, controls and look.
 //
 //     A  +--------------+  X
 //        |              |
 //     B  +--------------+  Y
 //
-// SETUP:  X / Y more / fewer dice (1..6), A or B roll.
+// SETUP:  X / Y more / fewer dice (1..6), A next die type (hold: previous), B roll.
 // ROLL:   X / Y next / previous die, A hold / release, B reroll,
 //         hold A new hand, hold B back to SETUP.
 // A long press on a button with no hold action counts as a normal press.
@@ -16,12 +17,15 @@
 //     frame is drawn into the other.
 //   * The roll animation is timed (ROLL_MS) instead of a fixed frame count,
 //     so it lasts about as long but runs at a higher frame rate.
-//   * The dice count is kept in one flash sector (SETTINGS_OFFSET).
+//   * The dice count and type are kept in one flash sector (SETTINGS_OFFSET).
+//   * Die types other than D6: shapes with numbers, a coin (arrows), Fate dice
+//     and rock-paper-scissors (pictograms).
 //
 // USB serial commands (debugging): a/b/x/y press, A/B/X/Y hold,
 // c dumps the screen (raw big-endian RGB565, base64, between BEGIN cap / END),
 // r restarts. Opening the port at 1200 baud reboots into BOOTSEL (Pico SDK).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -91,6 +95,44 @@ static const Cell PIPS[7][6] = {
     {{0, 0}, {2, 0}, {0, 2}, {2, 2}},
     {{0, 0}, {2, 0}, {1, 1}, {0, 2}, {2, 2}},
     {{0, 0}, {2, 0}, {0, 1}, {2, 1}, {0, 2}, {2, 2}},
+};
+
+// Die types. The D6 is a rounded square with pips; the others are flat
+// rounded shapes showing their number, or a label per face when `faces` is set
+// (face 1 first). `id` identifies the type in flash: never reuse one.
+enum Shape : uint8_t { SQUARE, TRIANGLE, DIAMOND, KITE, PENTAGON, HEXAGON, CIRCLE };
+struct DieType { uint8_t id; const char *name; int sides; Shape shape; const char *const *faces; };
+
+// Pictograms (below ' ', see STROKES) keep the coin and rock-paper-scissors
+// free of words. A Fate die has two faces of each kind, so three are enough.
+static const char *const COIN_FACES[] = {"\x01", "\x02"};          // arrow up, arrow down
+static const char *const FATE_FACES[] = {"+", "-", ""};
+static const char *const RPS_FACES[] = {"\x03", "\x04", "\x05"};  // rock, paper, scissors
+
+static const DieType TYPES[] = {
+    {1, "D2", 2, CIRCLE, COIN_FACES}, {2, "D4", 4, TRIANGLE},       {3, "D6", 6, SQUARE},
+    {4, "D8", 8, DIAMOND},            {5, "D10", 10, KITE},         {6, "D12", 12, PENTAGON},
+    {7, "D20", 20, HEXAGON},          {8, "D100", 100, KITE},       {9, "DF", 3, SQUARE, FATE_FACES},
+    {10, "\x03\x04\x05", 3, SQUARE, RPS_FACES},
+};
+constexpr int NUM_TYPES = sizeof(TYPES) / sizeof(TYPES[0]);
+constexpr int D6 = 2;  // default type, index in TYPES
+
+// Polygon outlines in units of half the die size (y down, clockwise), and where
+// the number goes: its vertical centre (same units) and height (fraction of size).
+constexpr int MAX_VERTS = 16;
+struct ShapeDef { int n; float v[MAX_VERTS][2]; float text_y, text_h; };
+static const ShapeDef SHAPES[] = {
+    {0, {}, 0, 0.5f},  // SQUARE: outline drawn by draw_die; text size for labelled faces
+    {3, {{0, -0.95f}, {1.08f, 0.82f}, {-1.08f, 0.82f}}, 0.24f, 0.28f},     // TRIANGLE
+    {4, {{0, -1.08f}, {1.08f, 0}, {0, 1.08f}, {-1.08f, 0}}, 0, 0.31f},      // DIAMOND
+    {4, {{0, -1.05f}, {0.95f, 0.3f}, {0, 1.0f}, {-0.95f, 0.3f}}, 0.1f, 0.27f},  // KITE
+    {5, {{0, -0.95f}, {0.9986f, -0.2245f}, {0.6172f, 0.9495f}, {-0.6172f, 0.9495f}, {-0.9986f, -0.2245f}},
+     0.05f, 0.33f},  // PENTAGON
+    {6, {{0, -1.05f}, {0.9093f, -0.525f}, {0.9093f, 0.525f}, {0, 1.05f}, {-0.9093f, 0.525f}, {-0.9093f, -0.525f}},
+     0, 0.32f},  // HEXAGON
+    {16, {{0, -1.0f}, {0.3827f, -0.9239f}, {0.7071f, -0.7071f}, {0.9239f, -0.3827f}, {1.0f, 0}, {0.9239f, 0.3827f}, {0.7071f, 0.7071f}, {0.3827f, 0.9239f}, {0, 1.0f}, {-0.3827f, 0.9239f}, {-0.7071f, 0.7071f}, {-0.9239f, 0.3827f}, {-1.0f, 0}, {-0.9239f, -0.3827f}, {-0.7071f, -0.7071f}, {-0.3827f, -0.9239f}},
+     0, 0.5f},  // CIRCLE (a 16-gon)
 };
 
 // ---------------------------------------------------------------------------
@@ -194,21 +236,31 @@ constexpr uint32_t SETTINGS_OFFSET = 256 * 1024;
 constexpr uint32_t SETTINGS_MAGIC = 0x45434944;  // "DICE"
 extern "C" char __flash_binary_end;
 
-struct Settings { uint32_t magic, count, check; };
+// The first three words are the original layout (count only); the die type was
+// appended as its id, so a record without it (erased flash, 0xFF)
+// loads as a D6. TYPE_SALT tells it apart from an early layout that stored the
+// index into TYPES.
+constexpr uint32_t TYPE_SALT = 0x444E494B;  // "KIND"
+struct Settings { uint32_t magic, count, check, type, type_check; };
 
-static int load_count() {
+static void load_settings(int &count, int &type) {
   auto *s = reinterpret_cast<const Settings *>(XIP_BASE + SETTINGS_OFFSET);
-  if (s->magic == SETTINGS_MAGIC && s->check == ~s->count &&
-      s->count >= MIN_DICE && s->count <= MAX_DICE)
-    return int(s->count);
-  return 2;
+  count = 2;
+  type = D6;
+  if (s->magic != SETTINGS_MAGIC || s->check != ~s->count || s->count < MIN_DICE || s->count > MAX_DICE)
+    return;
+  count = int(s->count);
+  if (s->type_check != (~s->type ^ s->count ^ TYPE_SALT)) return;
+  for (int i = 0; i < NUM_TYPES; i++)
+    if (TYPES[i].id == s->type) type = i;
 }
 
-static void save_count(int n) {
+static void save_settings(int count, int type) {
   if (uintptr_t(&__flash_binary_end) - XIP_BASE > SETTINGS_OFFSET) return;  // would overwrite code
   static uint8_t page[FLASH_PAGE_SIZE];
   memset(page, 0xFF, sizeof(page));
-  Settings s{SETTINGS_MAGIC, uint32_t(n), ~uint32_t(n)};
+  const uint32_t n = uint32_t(count), t = uint32_t(TYPES[type].id);
+  Settings s{SETTINGS_MAGIC, n, ~n, t, ~t ^ n ^ TYPE_SALT};
   memcpy(page, &s, sizeof(s));
   flush_wait();
   uint32_t irq = save_and_disable_interrupts();
@@ -357,6 +409,256 @@ static void aa_circle(float cx, float cy, float radius, uint16_t color) {
   blend_mask(ix, iy, circle_mask(radius, fx, fy), color);
 }
 
+// Distance from p to the segment a-b.
+static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
+  const float vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+  const float len2 = vx * vx + vy * vy;
+  float t = len2 > 0 ? (wx * vx + wy * vy) / len2 : 0;
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  const float dx = wx - t * vx, dy = wy - t * vy;
+  return sqrtf(dx * dx + dy * dy);
+}
+
+// A rounded convex polygon is the set of points within r of its "core": the
+// polygon with every edge moved inwards by r. core_polygon() returns that core
+// (in pixels, centred on 0) and the outward edge normals.
+struct Core { int n; float x[MAX_VERTS], y[MAX_VERTS], nx[MAX_VERTS], ny[MAX_VERTS], c[MAX_VERTS]; };  // edge i: nx*x + ny*y <= c
+static Core core_polygon(Shape shape, int size, float r) {
+  const ShapeDef &s = SHAPES[shape];
+  const float half = size / 2.0f;
+  Core k;
+  k.n = s.n;
+  for (int i = 0; i < s.n; i++) {
+    const float *a = s.v[i], *b = s.v[(i + 1) % s.n];
+    float nx = b[1] - a[1], ny = a[0] - b[0];  // outward for clockwise (y down) outlines
+    const float len = sqrtf(nx * nx + ny * ny);
+    nx /= len;
+    ny /= len;
+    k.nx[i] = nx;
+    k.ny[i] = ny;
+    k.c[i] = (nx * a[0] + ny * a[1]) * half - r;
+  }
+  for (int i = 0; i < s.n; i++) {  // vertex i joins edges i-1 and i
+    const int j = (i + s.n - 1) % s.n;
+    const float det = k.nx[j] * k.ny[i] - k.ny[j] * k.nx[i];
+    k.x[i] = (k.c[j] * k.ny[i] - k.ny[j] * k.c[i]) / det;
+    k.y[i] = (k.nx[j] * k.c[i] - k.c[j] * k.nx[i]) / det;
+  }
+  return k;
+}
+
+// Distance from p to the core, or a value above `far` when p is clearly
+// farther than that. The nearest point always lies on an edge whose half-plane
+// p is outside of, so only those edges are measured.
+static float core_dist(const Core &k, float px, float py, float far) {
+  float out[MAX_VERTS];
+  for (int i = 0; i < k.n; i++) {
+    out[i] = k.nx[i] * px + k.ny[i] * py - k.c[i];
+    if (out[i] > far) return out[i];  // the distance is at least this
+  }
+  float d = 1e9f;
+  for (int i = 0; i < k.n; i++)
+    if (out[i] > 0) {
+      const int j = (i + 1) % k.n;
+      d = fminf(d, seg_dist(px, py, k.x[i], k.y[i], k.x[j], k.y[j]));
+    }
+  return d < 1e9f ? d : 0;
+}
+
+static int poly_radius(int size) { return size / 9 > 3 ? size / 9 : 3; }
+
+// Mask for large shapes: full rows as spans, partial pixels blended.
+struct Span { int8_t dy, dx; uint8_t len; };
+struct ShapeMask { std::vector<Span> spans; Mask edge; };
+
+// Polygon die outline, grown by `grow` pixels (cursor ring), centred at
+// (fx, fy) relative to pixel (0, 0)'s corner. A handful of sizes are in use at
+// a time, so the cache is simply emptied when it fills up.
+static const ShapeMask &poly_mask(Shape shape, int size, int grow, float fx, float fy) {
+  static std::map<int, ShapeMask> cache;
+  const int key = ((size * 8 + shape) * 8 + grow) * 4 + (fx > 0 ? 2 : 0) + (fy > 0 ? 1 : 0);
+  auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  if (cache.size() >= 16) cache.clear();
+  ShapeMask &m = cache[key];
+  const int r = poly_radius(size);
+  const Core k = core_polygon(shape, size, float(r));
+  const int R = int(size * 0.55f) + grow + 2;
+  for (int py = -R; py <= R; py++) {
+    int run = 0;
+    for (int px = -R; px <= R + 1; px++) {
+      const float far = r + grow + 1.0f;
+      const int a = px > R ? 0 : coverage(core_dist(k, px + 0.5f - fx, py + 0.5f - fy, far), float(r + grow));
+      if (a == 16) {
+        run++;
+        continue;
+      }
+      if (run) m.spans.push_back({int8_t(py), int8_t(px - run), uint8_t(run)});
+      run = 0;
+      if (a) m.edge.push_back({int8_t(px), int8_t(py), uint8_t(a)});
+    }
+  }
+  return m;
+}
+
+static void fill_mask(int x0, int y0, const ShapeMask &m, uint16_t color) {
+  const uint16_t solid = swap(color);
+  for (const Span &s : m.spans) {
+    const int y = y0 + s.dy;
+    if (y < 0 || y >= HEIGHT) continue;
+    int xa = x0 + s.dx, xb = xa + s.len;
+    if (xa < 0) xa = 0;
+    if (xb > WIDTH) xb = WIDTH;
+    uint16_t *row = fb + y * WIDTH;
+    for (int x = xa; x < xb; x++) row[x] = solid;
+  }
+  blend_mask(x0, y0, m.edge, color);
+}
+
+// Anti-aliased rounded polygon centred on (cx, cy); centre snapped to half pixels.
+static void aa_poly(float cx, float cy, Shape shape, int size, int grow, uint16_t color) {
+  int ix = int(floorf(cx)), iy = int(floorf(cy));
+  float fx = rintf((cx - ix) * 2) / 2, fy = rintf((cy - iy) * 2) / 2;
+  if (fx == 1) { ix++; fx = 0; }
+  if (fy == 1) { iy++; fy = 0; }
+  fill_mask(ix, iy, poly_mask(shape, size, grow, fx, fy), color);
+}
+
+// ---------------------------------------------------------------------------
+// Text: glyphs of the Hershey "sans" stroke font (in pimoroni-pico), drawn as
+// thick round-ended strokes, anti-aliased and cached per character and height.
+// ---------------------------------------------------------------------------
+constexpr int CAP_TOP = -12, CAP_H = 21;  // capitals and digits span y -12..9 in font units
+
+// Pictograms in the same layout as the Hershey data: x, y pairs, the first one
+// a move, PEN_UP lifts the pen. Same units as the font. A filled glyph's first
+// path is a closed outline whose inside is solid.
+constexpr int8_t PEN_UP = -128;
+static const int8_t ARROW_UP_V[] = {0, 9, 0, -12, PEN_UP, PEN_UP, -7, -5, 0, -12, 7, -5};
+static const int8_t ARROW_DOWN_V[] = {0, -12, 0, 9, PEN_UP, PEN_UP, -7, 2, 0, 9, 7, 2};
+static const int8_t ROCK_V[] = {-10, -2, -7, -8, -1, -10, 4, -8, 9, -5, 11, 2, 8, 8, -1, 9, -8, 8, -11, 3, -10, -2};
+static const int8_t PAPER_V[] = {-7, -12, 3, -12, 8, -7, 8, 9, -7, 9, -7, -12,
+                                 PEN_UP, PEN_UP, 3, -12, 3, -7, 8, -7,
+                                 PEN_UP, PEN_UP, -3, -2, 4, -2, PEN_UP, PEN_UP, -3, 3, 4, 3};
+static const int8_t SCISSORS_V[] = {-2, 2, 6, -12, PEN_UP, PEN_UP, 2, 2, -6, -12,
+                                    PEN_UP, PEN_UP, -5, 1, -2, 2, -1, 5, -2, 8, -5, 9, -8, 8, -9, 5, -8, 2, -5, 1,
+                                    PEN_UP, PEN_UP, 5, 1, 2, 2, 1, 5, 2, 8, 5, 9, 8, 8, 9, 5, 8, 2, 5, 1};
+struct Strokes { const int8_t *v; uint32_t n; bool fill; };
+#define STROKES_OF(a, fill) {a, sizeof(a) / 2, fill}
+static const Strokes STROKES[] = {
+    {},
+    STROKES_OF(ARROW_UP_V, false),
+    STROKES_OF(ARROW_DOWN_V, false),
+    STROKES_OF(ROCK_V, true),
+    STROKES_OF(PAPER_V, false),
+    STROKES_OF(SCISSORS_V, false),
+};
+#undef STROKES_OF
+constexpr int NUM_STROKES = sizeof(STROKES) / sizeof(STROKES[0]);
+
+// width: ink width; ink_mid: ink centre below the top of the capitals (pixels)
+struct Glyph { Mask mask; float width, ink_mid; int pad; };
+static std::map<int, Glyph> glyph_cache;
+
+// Pictograms have more detail than digits, so thinner strokes.
+static float stroke_halfwidth(char c, int height) { return fmaxf(0.9f, height * (c < ' ' ? 0.055f : 0.075f)); }
+
+static const Glyph &glyph(char c, int height) {
+  auto &cache = glyph_cache;
+  const int key = height * 128 + c;
+  auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+  if (cache.size() >= 32) cache.clear();
+  Glyph &g = cache[key];
+
+  // Strokes as segments in font units.
+  std::vector<float> seg;
+  const int8_t *pv;
+  uint32_t count;
+  bool fill = false;
+  if (c >= ' ') {
+    pv = hershey::futural.chars[c - ' '].vertices;
+    count = hershey::futural.chars[c - ' '].vertex_count;
+  } else {
+    const Strokes &st = STROKES[c < NUM_STROKES ? c : 1];
+    pv = st.v;
+    count = st.n;
+    fill = st.fill;
+  }
+  const size_t outline_end = [&] {  // segments in the first path
+    for (uint32_t i = 0; i < count; i++)
+      if (pv[2 * i] == PEN_UP) return size_t(i - 1) * 4;
+    return size_t(count - 1) * 4;
+  }();
+  float x = pv[0], y = pv[1], minx = x, maxx = x, miny = y, maxy = y;
+  pv += 2;
+  bool pen = true;
+  for (uint32_t i = 1; i < count; i++, pv += 2) {
+    if (pv[0] == -128 && pv[1] == -128) { pen = false; continue; }
+    if (pen) seg.insert(seg.end(), {x, y, float(pv[0]), float(pv[1])});
+    x = pv[0];
+    y = pv[1];
+    minx = fminf(minx, x);
+    maxx = fmaxf(maxx, x);
+    miny = fminf(miny, y);
+    maxy = fmaxf(maxy, y);
+    pen = true;
+  }
+
+  const float s = float(height) / CAP_H, w = stroke_halfwidth(c, height);
+  g.pad = int(ceilf(w)) + 1;
+  g.width = (maxx - minx) * s;
+  g.ink_mid = ((miny + maxy) / 2 - CAP_TOP) * s;
+  const int mw = int(ceilf(g.width)) + 2 * g.pad, mh = height + 2 * g.pad;
+  // Coverage stroke by stroke, each over the pixels near it only (no FPU, so
+  // measuring every pixel against every stroke is slow).
+  std::vector<uint8_t> cov(mw * mh, 0);
+  for (size_t i = 0; i < seg.size(); i += 4) {
+    // segment in pixels, ink starting at (pad, pad)
+    const float ax = (seg[i] - minx) * s + g.pad, ay = (seg[i + 1] - CAP_TOP) * s + g.pad;
+    const float bx = (seg[i + 2] - minx) * s + g.pad, by = (seg[i + 3] - CAP_TOP) * s + g.pad;
+    const int x0 = std::max(0, int(fminf(ax, bx) - w - 1)), x1 = std::min(mw - 1, int(fmaxf(ax, bx) + w + 1));
+    const int y0 = std::max(0, int(fminf(ay, by) - w - 1)), y1 = std::min(mh - 1, int(fmaxf(ay, by) + w + 1));
+    for (int py = y0; py <= y1; py++)
+      for (int px = x0; px <= x1; px++) {
+        const int a = coverage(seg_dist(px + 0.5f, py + 0.5f, ax, ay, bx, by), w);
+        uint8_t &c = cov[py * mw + px];
+        if (a > c) c = uint8_t(a);
+      }
+  }
+  if (fill)  // inside the first path (even-odd), sampled at pixel centres
+    for (int py = 0; py < mh; py++)
+      for (int px = 0; px < mw; px++) {
+        const float fx = (px + 0.5f - g.pad) / s + minx, fy = (py + 0.5f - g.pad) / s + CAP_TOP;
+        bool in = false;
+        for (size_t i = 0; i < outline_end && i < seg.size(); i += 4) {
+          const float ax = seg[i], ay = seg[i + 1], bx = seg[i + 2], by = seg[i + 3];
+          if ((ay > fy) != (by > fy) && fx < ax + (fy - ay) * (bx - ax) / (by - ay)) in = !in;
+        }
+        if (in) cov[py * mw + px] = 16;
+      }
+  for (int py = 0; py < mh; py++)
+    for (int px = 0; px < mw; px++)
+      if (const uint8_t a = cov[py * mw + px]) g.mask.push_back({int8_t(px - g.pad), int8_t(py - g.pad), a});
+  return g;
+}
+
+// Text centred on (cx, cy). Vertically, the capitals' height is centred, which
+// keeps numbers aligned; a single symbol (+, -, pictograms) is better centred on
+// its own ink, since it may sit anywhere in that height.
+static void aa_text(const char *str, float cx, float cy, int height, uint16_t color, bool symbol = false) {
+  const float gap = height * 0.18f + 2 * stroke_halfwidth(*str, height);
+  float total = 0;
+  for (const char *p = str; *p; p++) total += glyph(*p, height).width + (p[1] ? gap : 0);
+  float x = cx - total / 2;
+  const int y = pyround(cy - (symbol && *str ? glyph(*str, height).ink_mid : height / 2.0f));
+  for (const char *p = str; *p; p++) {
+    const Glyph &g = glyph(*p, height);
+    blend_mask(pyround(x), y, g.mask, color);
+    x += g.width + gap;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Dice
 // ---------------------------------------------------------------------------
@@ -365,7 +667,9 @@ static int corner_radius(int size) { return size / 6 > 5 ? size / 6 : 5; }
 static uint16_t pip_color(int value) { return value % 2 == 0 ? PIP_EVEN : PIP_ODD; }
 
 // Still die, centred on (cx, cy), fully anti-aliased.
-static void draw_die(float cx, float cy, int size, int value, bool held = false, bool cursor = false) {
+static void draw_face(float cx, float cy, int size, const DieType &t, int value);
+
+static void draw_die(float cx, float cy, int size, const DieType &t, int value, bool held, bool cursor) {
   const int r = corner_radius(size);
   const float half = size / 2.0f;
   const int lift = held ? LIFT : 0;
@@ -374,6 +678,7 @@ static void draw_die(float cx, float cy, int size, int value, bool held = false,
   if (cursor) aa_rrect(left - 4, top - 4, size + 8, size + 10, r + 3, CURSOR);
   aa_rrect(left, top + 2, size, size, r, held ? HELD_EDGE : FACE_EDGE);
   aa_rrect(left, top, size, size, r, held ? HELD_FACE : FACE);
+  if (t.faces) return draw_face(left + half, top + half, size, t, value);
   const float pr = rintf(fmaxf(2.5f, size / 11.0f) * 2) / 2;
   const float step = size / 4.0f;
   for (int i = 0; i < value; i++) {
@@ -383,7 +688,7 @@ static void draw_die(float cx, float cy, int size, int value, bool held = false,
 }
 
 // Rotated die for animation frames, drawn with plain (aliased) primitives.
-static void draw_tumbling_die(float cx, float cy, int size, int value, float angle) {
+static void draw_tumbling_die(float cx, float cy, int size, const DieType &t, int value, float angle) {
   static std::vector<Point> pts, tmp;
   const float c = cosf(angle), s = sinf(angle);
   const int r = corner_radius(size);
@@ -407,6 +712,7 @@ static void draw_tumbling_die(float cx, float cy, int size, int value, float ang
   gfx.polygon(offset(0, 2));
   set_pen(FACE);
   gfx.polygon(pts);
+  if (t.faces) return draw_face(cx, cy, size, t, value);  // upright, like numbers
   set_pen(pip_color(value));
   const int pr = pyround(size / 11.0f) > 2 ? pyround(size / 11.0f) : 2;
   const float step = size / 4.0f;
@@ -414,6 +720,98 @@ static void draw_tumbling_die(float cx, float cy, int size, int value, float ang
     const float dx = (PIPS[value][i].col - 1) * step, dy = (PIPS[value][i].row - 1) * step;
     gfx.circle(Point(pyround(cx + dx * c - dy * s), pyround(cy + dx * s + dy * c)), pr);
   }
+}
+
+static int number_height(int size, const DieType &t, int value) {
+  return pyround(size * SHAPES[t.shape].text_h * (value >= 100 ? 0.78f : 1.0f));
+}
+
+static int label_height(int size, const DieType &t) { return pyround(size * SHAPES[t.shape].text_h); }
+
+// Face label, or number: dark, or red for a number die's highest face.
+static void draw_face(float cx, float cy, int size, const DieType &t, int value) {
+  const float y = cy + SHAPES[t.shape].text_y * size / 2;
+  if (t.faces) return aa_text(t.faces[value - 1], cx, y, label_height(size, t), PIP_ODD, true);
+  char buf[4];
+  snprintf(buf, sizeof(buf), "%d", value);
+  aa_text(buf, cx, y, number_height(size, t, value), value == t.sides ? PIP_EVEN : PIP_ODD);
+}
+
+// Build every glyph a roll can show before it starts, so the tumble doesn't stall.
+static void prepare_faces(int size, const DieType &t) {
+  if (t.shape == SQUARE && !t.faces) return;  // pips
+  if (glyph_cache.size() > 16) glyph_cache.clear();  // room for all of them
+  if (t.faces) {
+    for (int f = 0; f < t.sides; f++)
+      for (const char *p = t.faces[f]; *p; p++) glyph(*p, label_height(size, t));
+    return;
+  }
+  const int h = number_height(size, t, 1);
+  for (int d = t.sides < 10 ? 1 : 0; d <= std::min(t.sides, 9); d++) glyph(char('0' + d), h);
+  if (t.sides >= 100) {
+    glyph('1', number_height(size, t, 100));
+    glyph('0', number_height(size, t, 100));
+  }
+}
+
+// Still polygon die, same layers as draw_die.
+static void draw_poly_die(float cx, float cy, int size, const DieType &t, int value, bool held, bool cursor) {
+  const int lift = held ? LIFT : 0;
+  const float top = cy - lift;
+  aa_poly(cx + 2 + lift / 2, top + 4 + lift, t.shape, size, 0, SHADOW);
+  if (cursor) {  // ring around the face and the edge below it
+    aa_poly(cx, top + 2, t.shape, size, 4, CURSOR);
+    aa_poly(cx, top, t.shape, size, 4, CURSOR);
+  }
+  aa_poly(cx, top + 2, t.shape, size, 0, held ? HELD_EDGE : FACE_EDGE);
+  aa_poly(cx, top, t.shape, size, 0, held ? HELD_FACE : FACE);
+  draw_face(cx, top, size, t, value);
+}
+
+// Rotated polygon die for animation frames: aliased outline, upright number.
+static void draw_tumbling_poly_die(float cx, float cy, int size, const DieType &t, int value, float angle) {
+  static std::vector<Point> pts, tmp;
+  const float c = cosf(angle), s = sinf(angle);
+  const float r = float(poly_radius(size));
+  const Core k = core_polygon(t.shape, size, r);
+  pts.clear();
+  for (int i = 0; i < k.n; i++) {  // arc of radius r around each core vertex
+    const int j = (i + k.n - 1) % k.n;
+    const float a0 = atan2f(k.ny[j], k.nx[j]);
+    float da = atan2f(k.ny[i], k.nx[i]) - a0;
+    if (da < -float(M_PI)) da += 2 * float(M_PI);
+    if (da > float(M_PI)) da -= 2 * float(M_PI);
+    const int steps = k.n > 6 ? 1 : 4;  // the circle's 16 corners need no arc
+    for (int q = 0; q < steps; q++) {
+      const float a = steps > 1 ? a0 + da * q / (steps - 1) : a0 + da / 2;
+      const float x = k.x[i] + r * cosf(a), y = k.y[i] + r * sinf(a);
+      pts.emplace_back(pyround(cx + x * c - y * s), pyround(cy + x * s + y * c));
+    }
+  }
+  auto offset = [&](int dx, int dy) -> const std::vector<Point> & {
+    tmp.clear();
+    for (const Point &p : pts) tmp.emplace_back(p.x + dx, p.y + dy);
+    return tmp;
+  };
+  set_pen(SHADOW);
+  gfx.polygon(offset(2, 4));
+  set_pen(FACE_EDGE);
+  gfx.polygon(offset(0, 2));
+  set_pen(FACE);
+  gfx.polygon(pts);
+  draw_face(cx, cy, size, t, value);
+}
+
+static void draw_any_die(float cx, float cy, int size, int type, int value, bool held = false, bool cursor = false) {
+  const DieType &t = TYPES[type];
+  if (t.shape == SQUARE) draw_die(cx, cy, size, t, value, held, cursor);
+  else draw_poly_die(cx, cy, size, t, value, held, cursor);
+}
+
+static void draw_any_tumbling_die(float cx, float cy, int size, int type, int value, float angle) {
+  const DieType &t = TYPES[type];
+  if (t.shape == SQUARE) draw_tumbling_die(cx, cy, size, t, value, angle);
+  else draw_tumbling_poly_die(cx, cy, size, t, value, angle);
 }
 
 // ---------------------------------------------------------------------------
@@ -457,22 +855,27 @@ static int dice_layout(int n, float xs[]) {
   return size;
 }
 
-static void draw_setup(int count) {
+// Setup shows the type's name and every die on its highest face, or, for
+// labelled faces, the faces in turn.
+static void draw_setup(int count, int type) {
   draw_felt();
-  hints("roll", "roll", "more", "fewer");
+  hints("type", "roll", "more", "fewer");
+  aa_text(TYPES[type].name, WIDTH / 2.0f, 12, 13, TITLE);
   float xs[MAX_DICE];
   const int size = dice_layout(count, xs);
-  for (int i = 0; i < count; i++) draw_die(xs[i], DICE_CY, size, i + 1);  // dice numbered 1, 2, 3...
+  const DieType &t = TYPES[type];
+  for (int i = 0; i < count; i++) draw_any_die(xs[i], DICE_CY, size, type, t.faces ? i % t.sides + 1 : t.sides);
   present();
 }
 
 struct Hand {
-  int n = 0, cursor = 0;
+  int n = 0, cursor = 0, type = D6;
   int values[MAX_DICE];
   bool held[MAX_DICE];
 
-  void reset(int count) {
+  void reset(int count, int die_type) {
     n = count;
+    type = die_type;
     cursor = 0;
     for (int i = 0; i < n; i++) { values[i] = 1; held[i] = false; }
   }
@@ -488,7 +891,7 @@ static void draw_roll(const Hand &h, const char *message = nullptr) {
   if (message) text_centered(message, 15, GOLD);
   float xs[MAX_DICE];
   const int size = dice_layout(h.n, xs);
-  for (int i = 0; i < h.n; i++) draw_die(xs[i], DICE_CY, size, h.values[i], h.held[i], i == h.cursor);
+  for (int i = 0; i < h.n; i++) draw_any_die(xs[i], DICE_CY, size, h.type, h.values[i], h.held[i], i == h.cursor);
   present();
 }
 
@@ -496,15 +899,17 @@ static void draw_roll(const Hand &h, const char *message = nullptr) {
 static void roll(Hand &h) {
   int final_[MAX_DICE], shown[MAX_DICE];
   float spin[MAX_DICE], hops[MAX_DICE], xs[MAX_DICE];
+  const int sides = TYPES[h.type].sides;
   for (int i = 0; i < h.n; i++) {
     if (h.held[i]) continue;
-    final_[i] = randint(1, 6);
-    shown[i] = randint(1, 6);
+    final_[i] = randint(1, sides);
+    shown[i] = randint(1, sides);
     // each die gets its own spin direction, amount and bounce rhythm
     spin[i] = (rnd() & 1 ? 1 : -1) * uniform(1.6f, 2.8f) * float(M_PI);
     hops[i] = uniform(1.5f, 2.5f);
   }
   const int size = dice_layout(h.n, xs);
+  prepare_faces(size, TYPES[h.type]);
 
   const uint32_t start = now_ms();
   uint32_t last_face = start, frames = 0, draw_us = 0;
@@ -517,13 +922,13 @@ static void roll(Hand &h) {
     draw_felt();
     for (int i = 0; i < h.n; i++) {
       if (h.held[i]) {
-        draw_die(xs[i], DICE_CY, size, h.values[i], true);
+        draw_any_die(xs[i], DICE_CY, size, h.type, h.values[i], true);
         continue;
       }
       if (t >= 0.7f) shown[i] = final_[i];
-      else if (new_faces) shown[i] = randint(1, 6);
+      else if (new_faces) shown[i] = randint(1, sides);
       const float bounce = 12 * fabsf(sinf(float(M_PI) * hops[i] * t)) * (1 - t);
-      draw_tumbling_die(xs[i], DICE_CY - bounce, size, shown[i], spin[i] * ease);
+      draw_any_tumbling_die(xs[i], DICE_CY - bounce, size, h.type, shown[i], spin[i] * ease);
     }
     draw_us += uint32_t(time_us_64() - t0);
     present();
@@ -592,10 +997,12 @@ int main() {
   gfx.set_font("bitmap8");
   render_felt(FELT_TOP, FELT_BOTTOM, 1234);
 
-  int count = load_count(), saved = count;
+  int count, type;
+  load_settings(count, type);
+  int saved_count = count, saved_type = type;
   bool setup = true;
   Hand hand;
-  draw_setup(count);
+  draw_setup(count, type);
   int backlight = BRIGHT;
   st7789.set_backlight(backlight);  // after the first frame, so no garbage shows
   uint32_t last_active = now_ms();
@@ -606,25 +1013,29 @@ int main() {
     for (int e = 0; e < n; e++) {
       const char name = events[e].name;
       const bool hold = events[e].hold;
-      // A hold only has its own meaning for A and B on the ROLL screen;
+      // A hold has its own meaning for A on SETUP and for A and B on ROLL;
       // everywhere else it acts as a press, so a slow press is not lost.
       if (setup) {
         if (name == 'X' && count < MAX_DICE) {
-          draw_setup(++count);
+          draw_setup(++count, type);
         } else if (name == 'Y' && count > MIN_DICE) {
-          draw_setup(--count);
-        } else if (name == 'A' || name == 'B') {
-          if (count != saved) {
-            save_count(count);
-            saved = count;
+          draw_setup(--count, type);
+        } else if (name == 'A') {
+          type = (type + (hold ? NUM_TYPES - 1 : 1)) % NUM_TYPES;
+          draw_setup(count, type);
+        } else if (name == 'B') {
+          if (count != saved_count || type != saved_type) {
+            save_settings(count, type);
+            saved_count = count;
+            saved_type = type;
           }
           setup = false;
-          hand.reset(count);
+          hand.reset(count, type);
           roll(hand);
         }
       } else if (hold && name == 'B') {
         setup = true;
-        draw_setup(count);
+        draw_setup(count, type);
       } else if (hold && name == 'A') {
         for (int i = 0; i < hand.n; i++) hand.held[i] = false;
         hand.cursor = 0;

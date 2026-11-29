@@ -2,10 +2,11 @@
 
 A dice roller for the Raspberry Pi Pico (RP2040) with a Pimoroni
 [Pico Display](https://shop.pimoroni.com/products/pico-display-pack)
-(240×135 ST7789). It rolls one to six dice with a short tumbling animation
-and anti-aliased rendering. You can hold some dice and reroll the rest.
+(240×135 ST7789). It rolls one to six D2 (coin), D4, D6, D8, D10, D12, D20,
+D100, Fate dice or rock-paper-scissors, with a short tumbling animation and
+anti-aliased rendering. You can hold some dice and reroll the rest.
 
-| Setup | Roll (one die held, cursor on the last) |
+| Setup (four D12) | Roll (one die held, cursor on the last) |
 |---|---|
 | ![Setup screen](docs/setup.png) | ![Roll screen](docs/roll.png) |
 
@@ -19,11 +20,23 @@ B  +--------------+  Y
 
 | Screen | A | B | X | Y |
 |---|---|---|---|---|
-| Setup | roll | roll | more dice | fewer dice |
+| Setup | next die type | roll | more dice | fewer dice |
+| Setup (long press) | previous die type | | | |
 | Roll | hold / release the selected die | reroll the dice that aren't held | next die | previous die |
 | Roll (long press) | new hand: release all dice and roll them all | back to setup | | |
 
-The dice count is kept in flash and survives a power cycle. The backlight
+The D6 is a rounded square with pips. The numbered types are flat shapes: a
+triangle for the D4, a diamond for the D8, a kite for the D10 and D100, a
+pentagon for the D12 and a hexagon for the D20. Their highest face is shown in
+red, and setup shows every die on it. A D100 rolls a single number from 1 to
+100.
+
+The other types use symbols, so nothing depends on a language. The D2 is a coin
+showing an up or down arrow. A Fate die (DF) shows +, − or a blank face, each a
+third of the time. The rock-paper-scissors die shows a stone, a sheet of paper
+or scissors. For these, setup shows the faces in turn.
+
+The dice count and type are kept in flash and survive a power cycle. The backlight
 dims after 10 seconds without a button press, and the next press brightens it
 again.
 
@@ -88,12 +101,20 @@ After each roll, it prints the frame count and the drawing time per frame.
 - **Double-buffered DMA.** DMA sends one framebuffer to the display over SPI
   while the next frame is drawn into the other one. A roll runs at roughly
   65–90 fps, and drawing is the limit.
-- **Anti-aliasing.** Rounded corners and pips are blended from 4×4-supersampled
-  coverage masks, which are computed once and cached.
+- **Anti-aliasing.** Rounded corners, pips and polygon dice are blended from
+  coverage masks, which are computed once and cached. Polygon masks store full
+  rows as spans, so only edge pixels are blended.
+- **Numbers and symbols.** Digits come from the Hershey "sans" stroke font
+  bundled with pimoroni-pico. The arrows and the rock-paper-scissors pictograms
+  are defined in the same stroke format in `main.cpp`. All are drawn as thick
+  round-ended strokes with anti-aliasing, and the glyphs a roll can show are
+  built before the dice start tumbling.
 - **Felt background.** A dithered vertical gradient with a little noise,
   rendered once at startup.
-- **Settings.** The dice count is stored in the flash sector at offset 256 KB,
-  with a magic word and a check word. The write is refused if the firmware
+- **Settings.** The dice count and type are stored in the flash sector at
+  offset 256 KB, with a magic word and check words. Each type has a fixed id,
+  so adding types never changes what a saved setting means. A record from
+  before die types existed loads as D6 with its count. The write is refused if the firmware
   ever grows into that sector.
 - **No tearing control.** The Pico Display doesn't connect the panel's sync
   signal, so frames can't be synchronised with the panel's refresh.
