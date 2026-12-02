@@ -1,26 +1,28 @@
-// dice - dice roller (D2 to D100, Fate, rock-paper-scissors) for Raspberry Pi
-// Pico + Pimoroni Pico Display.
-// C++ port of dice/dice.py: same screens, controls and look.
+// dice - 3D dice roller (D2 to D100, Fate, rock-paper-scissors) for the
+// Raspberry Pi Pico 2 (RP2350) + Pimoroni Pico Display.
+// Started as a C++ port of dice/dice.py: same screens and controls.
 //
 //     A  +--------------+  X
 //        |              |
 //     B  +--------------+  Y
 //
-// SETUP:  X / Y more / fewer dice (1..6), A next die type (hold: previous), B roll.
+// SETUP:  X / Y more / fewer dice (1..6, D100: 1..3 pairs), A next die type
+//         (hold: previous), B roll.
 // ROLL:   X / Y next / previous die, A hold / release, B reroll,
 //         hold A new hand, hold B back to SETUP.
 // A long press on a button with no hold action counts as a normal press.
 // The backlight dims after DIM_MS without a press; any press brightens it.
 // After SLEEP_MS the screen goes off (stand-by); a press only wakes it.
 //
-// Differences from the Python version
+// How it is built
 //   * Two framebuffers: one is sent to the display by DMA while the next
 //     frame is drawn into the other.
-//   * The roll animation is timed (ROLL_MS) instead of a fixed frame count,
-//     so it lasts about as long but runs at a higher frame rate.
+//   * Dice are 3D solids (models.cpp) drawn by a small software renderer
+//     (render3d.cpp) with face labels (glyphs.cpp). A roll draws the results
+//     first, then each die tumbles and slows to rest on its result face; the
+//     animation is timed (ROLL_MS).
+//   * A D100 is a pair of dice (tens, units): one hand entry, two dice.
 //   * The dice count and type are kept in one flash sector (SETTINGS_OFFSET).
-//   * Die types other than D6: shapes with numbers, Fate dice, and a coin and
-//     rock-paper-scissors showing hand emoji.
 //
 // USB serial commands (debugging): a/b/x/y press, A/B/X/Y hold,
 // c dumps the screen (raw big-endian RGB565, base64, between BEGIN cap / END),
@@ -31,8 +33,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <map>
-#include <vector>
 
 #include "hardware/dma.h"
 #include "hardware/flash.h"

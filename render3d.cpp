@@ -201,8 +201,9 @@ int sample(const LabelBitmap &b, int level, float x, float y) {  // bilinear, ze
 // centre + right * (bx - w/2) * k + up * (h/2 - by) * k, k = model units per bitmap pixel.
 void draw_label(const Projected &p, const FaceEdges &edges, const DieView &v, int f) {
   const Face &face = p.m->faces[f];
+  if (!face.value) return;  // the coin's rim
   const LabelBitmap &b = v.labels->by_value[face.value];
-  if (!face.value || b.w[0] == 0) return;
+  if (b.w[0] == 0) return;   // blank face
   const float fade = smoothstep(0.15f, 0.35f, p.n[f].z);
   if (fade <= 0) return;
   float k = p.m->label_scale * 2 * face.label_r / LABEL_H;  // model units per bitmap pixel
