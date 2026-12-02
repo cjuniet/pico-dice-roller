@@ -7,7 +7,7 @@ Date: 2 December 2026. Status: draft for review.
 Replace the flat dice with real 3D dice that tumble during a roll and settle
 with the rolled face pointing at the viewer. The result must stay as readable
 as today at every dice count (1 to 6 dice, about 33 to 64 px each), and a roll
-must keep its current feel: about one second, high frame rate, same controls.
+must keep its current feel: about one second, at least 60 fps, same controls.
 
 ## Decisions already made
 
@@ -163,13 +163,15 @@ above 3 loads as 3 for the D100. Holding and the cursor act on the pair.
 
 ## Performance and memory
 
-- Budget: the display transfer takes about 8 ms per frame, so drawing must
-  stay at or below about 6 ms for six dice (three D100 pairs) to keep around
-  120 fps. Rolls print their average and maximum drawing time per frame over
-  serial, as today plus the maximum.
-- If a type exceeds the budget: first reduce the rasterised area (bounding
+- Target: at least 60 fps for every type at its maximum count (six dice,
+  three D100 pairs). Drawing overlaps the display transfer (about 8 ms), so
+  the budget is about 16 ms of drawing per frame. Frames are not capped: when
+  drawing is faster, the frame rate is simply higher. Rolls print their
+  average and maximum drawing time per frame over serial, as today plus the
+  maximum.
+- If a type misses the target: first reduce the rasterised area (bounding
   boxes, skip label sampling for faces whose label has faded out), then
-  split drawing across both cores. 60 fps is the floor.
+  split drawing across both cores.
 - RAM: framebuffers 130 KB, label bitmaps up to about 60 KB, models a few KB:
   well within 520 KB.
 - Flash: the models are small; the firmware must stay below the settings
