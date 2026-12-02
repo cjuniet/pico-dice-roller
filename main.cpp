@@ -266,34 +266,53 @@ static int dice_layout(int n, float xs[]) {
 
 // Setup shows the type's name and every die on its highest face, or, for
 // labelled faces, the faces in turn.
-// Face labels of the current type, rebuilt when the type changes.
-static LabelSet labels;
+// A D100 is a pair of dice (tens, units): one hand entry, two dice on screen.
+static bool is_d100(int type) { return TYPES[type].label == label_tens; }
+static int max_count(int type) { return is_d100(type) ? 3 : MAX_DICE; }
+static int dice_count(int type, int count) { return is_d100(type) ? 2 * count : count; }
+static int entry_of(int type, int die) { return is_d100(type) ? die / 2 : die; }
+
+// Face labels of the current type (D100: tens and units), rebuilt when the type changes.
+static LabelSet labels, units_labels;
 static int labels_type = -1;
-static const LabelSet *labels_for(int type) {
+static const LabelSet *labels_for(int type, int die = 0) {
   if (labels_type != type) {
     build_labels(labels, TYPES[type]);
+    if (is_d100(type)) build_labels(units_labels, D100_UNITS);
     labels_type = type;
   }
-  return &labels;
+  return is_d100(type) && die % 2 ? &units_labels : &labels;
 }
 
-// Face shown on setup: the highest face, or for symbol dice their faces in turn.
+// Face shown on setup: the highest face, or for symbol dice their faces in
+// turn. A D100 pair shows 00 and 0, which reads as 100.
 static int setup_value(const DieType &t, int i) {
   static const int FATE[] = {1, 5, 3};  // +, -, blank
   if (t.label == label_fate) return FATE[i % 3];
   if (t.label == label_rps) return i % 3 + 1;  // fist, hand, victory hand
   if (t.label == label_coin) return i % 2 + 1;  // thumbs up, down
-  if (t.label == label_tens) return 1;         // 00
+  if (t.label == label_tens) return 1;         // 00 and 0
   return t.nfaces;
 }
 
-static DieView rest_view(int type, int value, float cx, float cy, int size, bool held) {
+static DieView rest_view(int type, int die, int value, float cx, float cy, int size, bool held) {
   const DieType &t = TYPES[type];
   return {t.solid, rest_orientation(*face_with_value(model(t.solid), value)), cx, cy, float(size), held,
-          labels_for(type)};
+          labels_for(type, die)};
 }
 
 static float floor_y(int size) { return DICE_CY + 0.45f * size; }
+
+// Slots for the dice of `count` hand entries; the two dice of a pair sit closer.
+static int layout(int type, int count, float xs[]) {
+  const int size = dice_layout(dice_count(type, count), xs);
+  if (is_d100(type))
+    for (int i = 0; i < count; i++) {
+      xs[2 * i] += 3;
+      xs[2 * i + 1] -= 3;
+    }
+  return size;
+}
 
 // Setup shows the type's name and every die at rest.
 static void draw_setup(int count, int type) {
@@ -301,25 +320,28 @@ static void draw_setup(int count, int type) {
   hints("type", "roll", "more", "fewer");
   aa_text(TYPES[type].name, WIDTH / 2.0f, 12, 13, TITLE);
   float xs[MAX_DICE];
-  const int size = dice_layout(count, xs);
-  labels_for(type);
-  for (int i = 0; i < count; i++) draw_shadow(xs[i], floor_y(size), size, 0);
-  for (int i = 0; i < count; i++) draw_die3d(rest_view(type, setup_value(TYPES[type], i), xs[i], DICE_CY, size, false));
+  const int size = layout(type, count, xs), dice = dice_count(type, count);
+  for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, 0);
+  for (int d = 0; d < dice; d++)
+    draw_die3d(rest_view(type, d, setup_value(TYPES[type], is_d100(type) ? 0 : d), xs[d], DICE_CY, size, false));
   present();
 }
 
-// A hand: face values (1..nfaces of the type's solid) and held flags.
+// A hand: n entries (dice, or D100 pairs) with held flags, and the face value
+// (1..nfaces of the type's solid) of every die on screen.
 struct Hand {
   int n = 0, cursor = 0, type = D6;
-  int values[MAX_DICE];
-  bool held[MAX_DICE];
+  int values[MAX_DICE];  // per die on screen
+  bool held[MAX_DICE];   // per entry
 
   void reset(int count, int die_type) {
     n = count;
     type = die_type;
     cursor = 0;
-    for (int i = 0; i < n; i++) { values[i] = 1; held[i] = false; }
+    for (int i = 0; i < MAX_DICE; i++) { values[i] = 1; held[i] = false; }
   }
+  int dice() const { return dice_count(type, n); }
+  bool die_held(int die) const { return held[entry_of(type, die)]; }
   bool all_held() const {
     for (int i = 0; i < n; i++) if (!held[i]) return false;
     return true;
@@ -327,8 +349,9 @@ struct Hand {
 };
 
 // A die at rest in its slot: held dice are raised and tinted.
-static DieView hand_view(const Hand &h, int i, const float xs[], int size) {
-  return rest_view(h.type, h.values[i], xs[i], DICE_CY - (h.held[i] ? LIFT : 0), size, h.held[i]);
+static DieView hand_view(const Hand &h, int die, const float xs[], int size) {
+  const bool held = h.die_held(die);
+  return rest_view(h.type, die, h.values[die], xs[die], DICE_CY - (held ? LIFT : 0), size, held);
 }
 
 static void draw_roll(const Hand &h, const char *message = nullptr) {
@@ -336,13 +359,11 @@ static void draw_roll(const Hand &h, const char *message = nullptr) {
   hints("hold / new", "roll / setup", "next", "prev");
   if (message) text_centered(message, 15, GOLD);
   float xs[MAX_DICE];
-  const int size = dice_layout(h.n, xs);
-  for (int i = 0; i < h.n; i++) draw_shadow(xs[i], floor_y(size), size, h.held[i] ? LIFT : 0);
-  for (int i = 0; i < h.n; i++) {
-    const DieView v = hand_view(h, i, xs, size);
-    if (i == h.cursor) draw_cursor3d(v);
-    draw_die3d(v);
-  }
+  const int size = layout(h.type, h.n, xs), dice = h.dice();
+  for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, h.die_held(d) ? LIFT : 0);
+  for (int d = 0; d < dice; d++)  // rings first, so a pair's second ring stays behind its first die
+    if (entry_of(h.type, d) == h.cursor) draw_cursor3d(hand_view(h, d, xs, size));
+  for (int d = 0; d < dice; d++) draw_die3d(hand_view(h, d, xs, size));
   present();
 }
 
@@ -363,20 +384,21 @@ static Vec3 random_axis() {
 static void roll(Hand &h) {
   const DieType &t = TYPES[h.type];
   const Model &m = model(t.solid);
+  const int dice = h.dice();
   Quat rest[MAX_DICE];
   Tumble tumble[MAX_DICE];
   float hops[MAX_DICE], xs[MAX_DICE];
-  for (int i = 0; i < h.n; i++) {
-    if (h.held[i]) continue;
-    h.values[i] = randint(1, t.nfaces);
-    rest[i] = rest_orientation(*face_with_value(m, h.values[i]));
+  for (int d = 0; d < dice; d++) {
+    if (h.die_held(d)) continue;
+    h.values[d] = randint(1, t.nfaces);
+    rest[d] = rest_orientation(*face_with_value(m, h.values[d]));
     // a coin flips end over end; other dice spin about any axis
     const Vec3 axis = t.solid == Solid::Coin ? normalize(Vec3{1, uniform(-0.2f, 0.2f), uniform(-0.2f, 0.2f)}) : random_axis();
-    tumble[i] = {axis, uniform(2.5f, 4.5f) * 2 * float(M_PI)};
-    hops[i] = uniform(1.5f, 2.5f);  // bounce rhythm
+    tumble[d] = {axis, uniform(2.5f, 4.5f) * 2 * float(M_PI)};
+    hops[d] = uniform(1.5f, 2.5f);  // bounce rhythm
   }
-  const int size = dice_layout(h.n, xs);
-  const LabelSet *labels = labels_for(h.type);
+  const int size = layout(h.type, h.n, xs);
+  labels_for(h.type);
 
   const uint32_t start = now_ms();
   uint32_t frames = 0, draw_us = 0, max_us = 0;
@@ -384,13 +406,14 @@ static void roll(Hand &h) {
     const float time = float(now - start) / ROLL_MS;
     const uint64_t t0 = time_us_64();
     float bounce[MAX_DICE];
-    for (int i = 0; i < h.n; i++)
-      bounce[i] = h.held[i] ? LIFT : 12 * fabsf(sinf(float(M_PI) * hops[i] * time)) * (1 - time);
+    for (int d = 0; d < dice; d++)
+      bounce[d] = h.die_held(d) ? LIFT : 12 * fabsf(sinf(float(M_PI) * hops[d] * time)) * (1 - time);
     draw_felt();
-    for (int i = 0; i < h.n; i++) draw_shadow(xs[i], floor_y(size), size, bounce[i]);
-    for (int i = 0; i < h.n; i++) {
-      if (h.held[i]) draw_die3d(hand_view(h, i, xs, size));
-      else draw_die3d({t.solid, tumble_at(tumble[i], rest[i], time), xs[i], DICE_CY - bounce[i], float(size), false, labels});
+    for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, bounce[d]);
+    for (int d = 0; d < dice; d++) {
+      if (h.die_held(d)) draw_die3d(hand_view(h, d, xs, size));
+      else draw_die3d({t.solid, tumble_at(tumble[d], rest[d], time), xs[d], DICE_CY - bounce[d], float(size), false,
+                       labels_for(h.type, d)});
     }
     const uint32_t us = uint32_t(time_us_64() - t0);
     draw_us += us;
@@ -404,6 +427,14 @@ static void roll(Hand &h) {
   }
   printf("roll: %lu frames in %lu ms, drawing %lu us/frame (max %lu us)\n", (unsigned long)frames,
          (unsigned long)(now_ms() - start), (unsigned long)(draw_us / (frames ? frames : 1)), (unsigned long)max_us);
+  if (is_d100(h.type)) {  // tens 00..90 plus units 0..9; 00 and 0 is 100
+    printf("d100:");
+    for (int e = 0; e < h.n; e++) {
+      const int r = (h.values[2 * e] - 1) * 10 + (h.values[2 * e + 1] - 1);
+      printf(" %d", r ? r : 100);
+    }
+    printf("\n");
+  }
   draw_roll(h);
 }
 
@@ -465,6 +496,7 @@ int main() {
 
   int count, type;
   load_settings(count, type);
+  count = std::min(count, max_count(type));  // a D100 hand has at most 3 pairs
   int saved_count = count, saved_type = type;
   bool setup = true;
   Hand hand;
@@ -491,12 +523,13 @@ int main() {
       // A hold has its own meaning for A on SETUP and for A and B on ROLL;
       // everywhere else it acts as a press, so a slow press is not lost.
       if (setup) {
-        if (name == 'X' && count < MAX_DICE) {
+        if (name == 'X' && count < max_count(type)) {
           draw_setup(++count, type);
         } else if (name == 'Y' && count > MIN_DICE) {
           draw_setup(--count, type);
         } else if (name == 'A') {
           type = (type + (hold ? NUM_TYPES - 1 : 1)) % NUM_TYPES;
+          count = std::min(count, max_count(type));
           draw_setup(count, type);
         } else if (name == 'B') {
           if (count != saved_count || type != saved_type) {
