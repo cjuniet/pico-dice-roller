@@ -120,3 +120,98 @@ void aa_text(const char *str, float cx, float cy, int height, uint16_t color, bo
   }
 }
 
+
+// --- Label bitmaps ------------------------------------------------------------
+namespace {
+
+constexpr int STROKE_H = 40;  // Hershey cap height: with stroke width, about 48 px of ink
+
+void set_level(LabelBitmap &b, int level, int w, int h) {
+  b.w[level] = uint16_t(w);
+  b.h[level] = uint16_t(h);
+  b.px[level].assign(size_t(w) * h, 0);  // keeps capacity: rebuilding doesn't grow
+}
+
+// Text label: glyph masks laid out as aa_text does, cropped to their ink and
+// centred vertically in LABEL_H rows.
+void text_label(LabelBitmap &b, const char *str) {
+  struct Px { int x, y; uint8_t a; };
+  static std::vector<Px> ink;
+  ink.clear();
+  const float gap = STROKE_H * 0.18f + 2 * stroke_halfwidth(STROKE_H);
+  float x = 0;
+  for (const char *p = str; *p; p++) {
+    const Glyph &g = glyph(*p, *p < ' ' ? LABEL_H : STROKE_H);
+    for (const MaskPx &m : g.mask) ink.push_back({pyround(x) + m.dx, m.dy, m.a});
+    x += g.width + gap;
+  }
+  if (ink.empty()) return set_level(b, 0, 0, 0);
+  int x0 = ink[0].x, x1 = x0, y0 = ink[0].y, y1 = y0;
+  for (const Px &p : ink) {
+    x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+    y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
+  }
+  const int w = x1 - x0 + 1, oy = (LABEL_H - (y1 - y0 + 1)) / 2 - y0;
+  set_level(b, 0, w, LABEL_H);
+  for (const Px &p : ink) {
+    const int y = p.y + oy;
+    if (y < 0 || y >= LABEL_H) continue;
+    uint8_t &d = b.px[0][y * w + (p.x - x0)];
+    d = std::max(d, uint8_t((p.a * 255 + 8) / 16));
+  }
+}
+
+// D6 face: anti-aliased pips on a 3x3 grid, in a LABEL_H square.
+void pip_label(LabelBitmap &b, int value) {
+  static const int8_t PIPS[7][6][2] = {
+      {},
+      {{1, 1}},
+      {{0, 0}, {2, 2}},
+      {{0, 0}, {1, 1}, {2, 2}},
+      {{0, 0}, {2, 0}, {0, 2}, {2, 2}},
+      {{0, 0}, {2, 0}, {1, 1}, {0, 2}, {2, 2}},
+      {{0, 0}, {2, 0}, {0, 1}, {2, 1}, {0, 2}, {2, 2}},
+  };
+  constexpr float STEP = 17, RADIUS = 6;
+  set_level(b, 0, LABEL_H, LABEL_H);
+  for (int i = 0; i < value; i++) {
+    const float cx = LABEL_H / 2.0f + (PIPS[value][i][0] - 1) * STEP;
+    const float cy = LABEL_H / 2.0f + (PIPS[value][i][1] - 1) * STEP;
+    for (int y = 0; y < LABEL_H; y++)
+      for (int x = 0; x < LABEL_H; x++) {
+        const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+        const float a = RADIUS + 0.5f - sqrtf(dx * dx + dy * dy);
+        if (a > 0) {
+          uint8_t &d = b.px[0][y * LABEL_H + x];
+          d = std::max(d, uint8_t(a >= 1 ? 255 : int(a * 255)));
+        }
+      }
+  }
+}
+
+// Level `level` from level - 1: 2 x 2 box average, zero outside the image.
+void make_mip(LabelBitmap &b, int level) {
+  const int sw = b.w[level - 1], sh = b.h[level - 1];
+  set_level(b, level, (sw + 1) / 2, (sh + 1) / 2);
+  const std::vector<uint8_t> &s = b.px[level - 1];
+  auto at = [&](int x, int y) { return x < sw && y < sh ? int(s[y * sw + x]) : 0; };
+  for (int y = 0; y < b.h[level]; y++)
+    for (int x = 0; x < b.w[level]; x++)
+      b.px[level][y * b.w[level] + x] = uint8_t(
+          (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+}
+
+}  // namespace
+
+void build_labels(LabelSet &set, const DieType &t) {
+  char buf[8];
+  for (int v = 0; v < 21; v++) {
+    LabelBitmap &b = set.by_value[v];
+    if (v < 1 || v > t.nfaces) set_level(b, 0, 0, 0);
+    else if (!t.label) pip_label(b, v);
+    else text_label(b, t.label(v, buf));
+    b.color = v >= 1 && v <= t.nfaces ? t.ink(v) : PIP_ODD;
+    make_mip(b, 1);
+    make_mip(b, 2);
+  }
+}
