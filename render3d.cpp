@@ -205,7 +205,9 @@ void draw_label(const Projected &p, const FaceEdges &edges, const DieView &v, in
   if (!face.value || b.w[0] == 0) return;
   const float fade = smoothstep(0.15f, 0.35f, p.n[f].z);
   if (fade <= 0) return;
-  const float k = p.m->label_scale * 2 * face.label_r / LABEL_H;
+  float k = p.m->label_scale * 2 * face.label_r / LABEL_H;  // model units per bitmap pixel
+  // Wide labels (two digits on a triangle) shrink to fit inside the face, with a small margin.
+  k *= fit_scale(*p.m, face, b.w[0] * k / 2 * 1.08f, b.h[0] * k / 2 * 1.08f);
   const Vec3 c = p.r * face.centre, u = p.r * face.up, rt = p.r * cross(face.up, face.normal);
   const float cx = v.cx + p.s * c.x, cy = v.cy - p.s * c.y;
   const float rx = p.s * rt.x * k, ry = -p.s * rt.y * k;  // screen pixels per bitmap pixel

@@ -60,3 +60,8 @@ Quat rest_orientation(const Face &f);
 // orientation: q(t) = rotation(axis, angle * (1 - t)^2) * rest, t in [0, 1].
 struct Tumble { Vec3 axis; float angle; };
 Quat tumble_at(const Tumble &t, Quat rest, float time);
+
+// Largest k <= 1 such that a label rectangle of half-width half_w (along the
+// label's right) and half-height half_h (along its up), scaled by k and centred
+// on the face, stays inside the face.
+float fit_scale(const Model &m, const Face &f, float half_w, float half_h);

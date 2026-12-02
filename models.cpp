@@ -298,3 +298,16 @@ Quat tumble_at(const Tumble &t, Quat rest, float time) {
   const float u = 1 - fminf(1, fmaxf(0, time));
   return axis_angle(t.axis, t.angle * u * u) * rest;
 }
+
+float fit_scale(const Model &m, const Face &f, float half_w, float half_h) {
+  const Vec3 right = cross(f.up, f.normal);
+  float k = 1;
+  for (int i = 0; i < f.n; i++) {
+    const Vec3 a = m.verts[f.v[i]], b = m.verts[f.v[(i + 1) % f.n]];
+    const Vec3 inward = normalize(cross(f.normal, b - a));
+    const float room = dot(f.centre - a, inward);  // centre to this edge
+    const float reach = fabsf(dot(inward, right)) * half_w + fabsf(dot(inward, f.up)) * half_h;
+    if (reach > 0) k = fminf(k, room / reach);
+  }
+  return k;
+}

@@ -496,11 +496,13 @@ int main() {
 
   int count, type;
   load_settings(count, type);
-  count = std::min(count, max_count(type));  // a D100 hand has at most 3 pairs
   int saved_count = count, saved_type = type;
   bool setup = true;
   Hand hand;
-  draw_setup(count, type);
+  // `count` is the number the user chose; a D100 hand shows at most 3 pairs of
+  // it, and switching back to another type restores it.
+  auto shown = [&] { return std::min(count, max_count(type)); };
+  draw_setup(shown(), type);
   int backlight = BRIGHT;
   st7789.set_backlight(backlight);  // after the first frame, so no garbage shows
   uint32_t last_active = now_ms();
@@ -523,14 +525,15 @@ int main() {
       // A hold has its own meaning for A on SETUP and for A and B on ROLL;
       // everywhere else it acts as a press, so a slow press is not lost.
       if (setup) {
-        if (name == 'X' && count < max_count(type)) {
-          draw_setup(++count, type);
-        } else if (name == 'Y' && count > MIN_DICE) {
-          draw_setup(--count, type);
+        if (name == 'X' && shown() < max_count(type)) {
+          count = shown() + 1;
+          draw_setup(count, type);
+        } else if (name == 'Y' && shown() > MIN_DICE) {
+          count = shown() - 1;
+          draw_setup(count, type);
         } else if (name == 'A') {
           type = (type + (hold ? NUM_TYPES - 1 : 1)) % NUM_TYPES;
-          count = std::min(count, max_count(type));
-          draw_setup(count, type);
+          draw_setup(shown(), type);
         } else if (name == 'B') {
           if (count != saved_count || type != saved_type) {
             save_settings(count, type);
@@ -538,12 +541,12 @@ int main() {
             saved_type = type;
           }
           setup = false;
-          hand.reset(count, type);
+          hand.reset(shown(), type);
           roll(hand);
         }
       } else if (hold && name == 'B') {
         setup = true;
-        draw_setup(count, type);
+        draw_setup(shown(), type);
       } else if (hold && name == 'A') {
         for (int i = 0; i < hand.n; i++) hand.held[i] = false;
         hand.cursor = 0;

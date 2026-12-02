@@ -151,6 +151,35 @@ static void test_tumble_continuous() {
   CHECK(worst < 0.05f);
 }
 
+// --- Label fit -----------------------------------------------------------------
+static void check_rect_inside(const Model &m, const Face &f, float hw, float hh) {
+  const Vec3 right = cross(f.up, f.normal);
+  for (int c = 0; c < 4; c++) {
+    const Vec3 p = f.centre + right * (c & 1 ? hw : -hw) + f.up * (c & 2 ? hh : -hh);
+    for (int i = 0; i < f.n; i++) {  // inside every edge, seen in the face plane
+      const Vec3 a = m.verts[f.v[i]], b = m.verts[f.v[(i + 1) % f.n]];
+      const Vec3 inward = cross(f.normal, b - a);  // vertices are counter-clockwise from outside
+      CHECK(dot(p - a, inward) >= -1e-5f);
+    }
+  }
+}
+
+static void test_label_fit_inside() {
+  const float sizes[][2] = {{0.9f, 0.3f}, {0.5f, 0.4f}, {0.05f, 0.05f}};
+  for (Solid s : SOLIDS) {
+    const Model &m = model(s);
+    for (int f = 0; f < m.nfaces; f++) {
+      if (!m.faces[f].value) continue;
+      for (const auto &hs : sizes) {
+        const float k = fit_scale(m, m.faces[f], hs[0], hs[1]);
+        CHECK(k > 0 && k <= 1);
+        check_rect_inside(m, m.faces[f], hs[0] * k, hs[1] * k);
+      }
+    }
+  }
+  CHECK(fit_scale(model(Solid::Cube), model(Solid::Cube).faces[0], 0.05f, 0.05f) == 1);  // small: unchanged
+}
+
 int main() {
   test_axis_angle_quarter_turn();
   test_matrix_matches_rotate();
@@ -164,5 +193,6 @@ int main() {
   test_rest_faces_viewer();
   test_tumble_ends_at_rest();
   test_tumble_continuous();
+  test_label_fit_inside();
   return check_result();
 }
