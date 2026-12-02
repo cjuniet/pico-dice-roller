@@ -618,8 +618,8 @@ static const Glyph &glyph(char c, int height) {
   g.width = (maxx - minx) * s;
   g.ink_mid = ((miny + maxy) / 2 - CAP_TOP) * s;
   const int mw = int(ceilf(g.width)) + 2 * g.pad, mh = height + 2 * g.pad;
-  // Coverage stroke by stroke, each over the pixels near it only (no FPU, so
-  // measuring every pixel against every stroke is slow).
+  // Coverage stroke by stroke, each over the pixels near it only (the RP2040
+  // has no FPU, so measuring every pixel against every stroke is slow).
   std::vector<uint8_t> cov(mw * mh, 0);
   for (size_t i = 0; i < seg.size(); i += 4) {
     // segment in pixels, ink starting at (pad, pad)

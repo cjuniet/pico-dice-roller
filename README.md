@@ -1,6 +1,7 @@
 # Pico Dice Roller
 
-A dice roller for the Raspberry Pi Pico (RP2040) with a Pimoroni
+A dice roller for the Raspberry Pi Pico 2 W (RP2350), or the original Pico
+(RP2040), with a Pimoroni
 [Pico Display](https://shop.pimoroni.com/products/pico-display-pack)
 (240×135 ST7789). It rolls one to six D2 (coin), D4, D6, D8, D10, D12, D20,
 D100, Fate dice or rock-paper-scissors, with a short tumbling animation and
@@ -51,7 +52,8 @@ dark.
 
 You need:
 
-- [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.x, with its submodules
+- [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.x (tested with 2.3.1),
+  with its `lib/tinyusb` submodule; the wireless submodules aren't needed
 - [pimoroni-pico](https://github.com/pimoroni/pimoroni-pico)
 - CMake, Ninja and the Arm GNU toolchain (`arm-none-eabi-gcc`)
 - [picotool](https://github.com/raspberrypi/picotool), optional, for flashing
@@ -75,12 +77,25 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
-The firmware is written to `build/dice.uf2`.
+The firmware is written to `build/dice.uf2`. It is built for the Pico 2 W by
+default, and only runs on the chip it was built for. For another board, set
+`PICO_BOARD` when configuring a new build directory, for example for the
+original Pico:
+
+```sh
+cmake -B build-pico -G Ninja -DPICO_BOARD=pico
+cmake --build build-pico
+```
+
+Use `pico2` for a Pico 2 without wireless. The wireless chip of the W boards
+isn't used.
 
 ## Flashing
 
 Hold BOOTSEL while plugging the Pico in, then copy `build/dice.uf2` to the
-`RPI-RP2` drive. Or use picotool:
+drive that appears (`RP2350` on a Pico 2, `RPI-RP2` on the original Pico). A
+new board with nothing on it starts in BOOTSEL mode by itself. Or use
+picotool:
 
 ```sh
 picotool load -x build/dice.uf2
@@ -106,8 +121,10 @@ After each roll, it prints the frame count and the drawing time per frame.
 ## How it works
 
 - **Double-buffered DMA.** DMA sends one framebuffer to the display over SPI
-  while the next frame is drawn into the other one. A roll runs at roughly
-  65–90 fps, and drawing is the limit.
+  while the next frame is drawn into the other one. On the Pico 2 W a roll runs
+  at about 120 fps: drawing a frame takes 3–4 ms, and sending it to the
+  display is the limit. On the original Pico it runs at 65–90 fps, and drawing
+  is the limit.
 - **Anti-aliasing.** Rounded corners, pips and polygon dice are blended from
   coverage masks, which are computed once and cached. Polygon masks store full
   rows as spans, so only edge pixels are blended.
