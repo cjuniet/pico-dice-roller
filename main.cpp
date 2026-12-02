@@ -6,10 +6,10 @@
 //        |              |
 //     B  +--------------+  Y
 //
-// SETUP:  X / Y more / fewer dice (1..6, D100: 1..3 pairs), A next die type
-//         (hold: previous), B roll.
-// ROLL:   X / Y next / previous die, A hold / release, B reroll,
-//         hold A new hand, hold B back to SETUP.
+// SETUP:  X / A more / fewer dice (1..6, D100: 1..3 pairs), B next die type
+//         (hold: previous), Y roll.
+// ROLL:   X / A next / previous die, B hold / release, Y reroll,
+//         hold B back to SETUP, hold Y new hand.
 // A long press on a button with no hold action counts as a normal press.
 // The backlight dims after DIM_MS without a press; any press brightens it.
 // After SLEEP_MS the screen goes off (stand-by); a press only wakes it.
@@ -127,10 +127,17 @@ static void set_pen(uint16_t c) { gfx.set_pen(swap(c)); }
 // ---------------------------------------------------------------------------
 static uint32_t now_ms() { return to_ms_since_boot(get_absolute_time()); }
 
-struct Event { char name; bool hold; };
+// What a button does. Setup and roll screens give each role a related job.
+enum class Role : uint8_t {
+  FEWER_PREV,  // fewer dice / previous die
+  TYPE_HOLD,   // next die type (hold: previous) / hold the die (hold: back to setup)
+  MORE_NEXT,   // more dice / next die
+  ROLL,        // roll / reroll (hold: new hand)
+};
+struct Event { Role role; bool hold; };
 
 struct Key {
-  char name;
+  Role role;
   uint pin;
   bool down = false, held = false, ignore = false;  // ignore: drop this press's events
   uint32_t down_at = 0;
@@ -150,7 +157,7 @@ struct Key {
         down_at = now;
       } else if (!held && now - down_at >= HOLD_MS) {
         held = true;
-        ev = {name, true};
+        ev = {role, true};
         return !ignore;
       }
     } else if (down) {
@@ -158,7 +165,7 @@ struct Key {
       const bool ignored = ignore;
       ignore = false;
       if (now - down_at >= DEBOUNCE_MS && !held && !ignored) {
-        ev = {name, false};
+        ev = {role, false};
         return true;
       }
     }
@@ -166,7 +173,9 @@ struct Key {
   }
 };
 
-static Key keys[] = {{'A', PicoDisplay::A}, {'B', PicoDisplay::B}, {'X', PicoDisplay::X}, {'Y', PicoDisplay::Y}};
+// Button A top left, B bottom left, X top right, Y bottom right.
+static Key keys[] = {{Role::FEWER_PREV, PicoDisplay::A}, {Role::TYPE_HOLD, PicoDisplay::B},
+                     {Role::MORE_NEXT, PicoDisplay::X}, {Role::ROLL, PicoDisplay::Y}};
 
 // ---------------------------------------------------------------------------
 // Settings: one flash sector well past the end of this program. That region
@@ -264,8 +273,6 @@ static int dice_layout(int n, float xs[]) {
   return size;
 }
 
-// Setup shows the type's name and every die on its highest face, or, for
-// labelled faces, the faces in turn.
 // A D100 is a pair of dice (tens, units): one hand entry, two dice on screen.
 static bool is_d100(int type) { return TYPES[type].label == label_tens; }
 static int max_count(int type) { return is_d100(type) ? 3 : MAX_DICE; }
@@ -317,7 +324,7 @@ static int layout(int type, int count, float xs[]) {
 // Setup shows the type's name and every die at rest.
 static void draw_setup(int count, int type) {
   draw_felt();
-  hints("type", "roll", "more", "fewer");
+  hints("fewer", "type", "more", "roll");
   aa_text(TYPES[type].name, WIDTH / 2.0f, 12, 13, TITLE);
   float xs[MAX_DICE];
   const int size = layout(type, count, xs), dice = dice_count(type, count);
@@ -356,7 +363,7 @@ static DieView hand_view(const Hand &h, int die, const float xs[], int size) {
 
 static void draw_roll(const Hand &h, const char *message = nullptr) {
   draw_felt();
-  hints("hold / new", "roll / setup", "next", "prev");
+  hints("prev", "hold / setup", "next", "roll / new");
   if (message) text_centered(message, 15, GOLD);
   float xs[MAX_DICE];
   const int size = layout(h.type, h.n, xs), dice = h.dice();
@@ -474,8 +481,8 @@ static int poll_events(Event out[], int max) {
     if (c == 'c') dump_screen();
     else if (c == 'r') watchdog_reboot(0, 0, 0);
     else if (c == 'f') capture_mid_roll = true;
-    else if (strchr("abxy", c)) out[n++] = {char(c - 32), false};
-    else if (strchr("ABXY", c)) out[n++] = {char(c), true};
+    else if (strchr("abxy", c)) out[n++] = {keys[strchr("abxy", c) - "abxy"].role, false};
+    else if (strchr("ABXY", c)) out[n++] = {keys[strchr("ABXY", c) - "ABXY"].role, true};
   }
   return n;
 }
@@ -520,21 +527,22 @@ int main() {
       n = 0;
     }
     for (int e = 0; e < n; e++) {
-      const char name = events[e].name;
+      const Role role = events[e].role;
       const bool hold = events[e].hold;
-      // A hold has its own meaning for A on SETUP and for A and B on ROLL;
-      // everywhere else it acts as a press, so a slow press is not lost.
+      // A hold has its own meaning for TYPE_HOLD on SETUP and for TYPE_HOLD
+      // and ROLL on ROLL; everywhere else it acts as a press, so a slow press
+      // is not lost.
       if (setup) {
-        if (name == 'X' && shown() < max_count(type)) {
+        if (role == Role::MORE_NEXT && shown() < max_count(type)) {
           count = shown() + 1;
           draw_setup(count, type);
-        } else if (name == 'Y' && shown() > MIN_DICE) {
+        } else if (role == Role::FEWER_PREV && shown() > MIN_DICE) {
           count = shown() - 1;
           draw_setup(count, type);
-        } else if (name == 'A') {
+        } else if (role == Role::TYPE_HOLD) {
           type = (type + (hold ? NUM_TYPES - 1 : 1)) % NUM_TYPES;
           draw_setup(shown(), type);
-        } else if (name == 'B') {
+        } else if (role == Role::ROLL) {
           if (count != saved_count || type != saved_type) {
             save_settings(count, type);
             saved_count = count;
@@ -544,23 +552,23 @@ int main() {
           hand.reset(shown(), type);
           roll(hand);
         }
-      } else if (hold && name == 'B') {
+      } else if (hold && role == Role::TYPE_HOLD) {
         setup = true;
         draw_setup(shown(), type);
-      } else if (hold && name == 'A') {
+      } else if (hold && role == Role::ROLL) {
         for (int i = 0; i < hand.n; i++) hand.held[i] = false;
         hand.cursor = 0;
         roll(hand);
-      } else if (name == 'A') {
+      } else if (role == Role::TYPE_HOLD) {
         hand.held[hand.cursor] = !hand.held[hand.cursor];
         draw_roll(hand);
-      } else if (name == 'B') {
+      } else if (role == Role::ROLL) {
         if (hand.all_held()) draw_roll(hand, "All dice held");
         else roll(hand);
-      } else if (name == 'X') {
+      } else if (role == Role::MORE_NEXT) {
         hand.cursor = (hand.cursor + 1) % hand.n;
         draw_roll(hand);
-      } else if (name == 'Y') {
+      } else if (role == Role::FEWER_PREV) {
         hand.cursor = (hand.cursor + hand.n - 1) % hand.n;
         draw_roll(hand);
       }

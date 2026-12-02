@@ -30,10 +30,10 @@ B  +--------------+  Y
 
 | Screen | A | B | X | Y |
 |---|---|---|---|---|
-| Setup | next die type | roll | more dice | fewer dice |
-| Setup (long press) | previous die type | | | |
-| Roll | hold / release the selected die | reroll the dice that aren't held | next die | previous die |
-| Roll (long press) | new hand: release all dice and roll them all | back to setup | | |
+| Setup | fewer dice | next die type | more dice | roll |
+| Setup (long press) | | previous die type | | |
+| Roll | previous die | hold / release the selected die | next die | reroll the dice that aren't held |
+| Roll (long press) | | back to setup | | new hand: release all dice and roll them all |
 
 Each type is its real solid: a tetrahedron for the D4, a cube with pips for
 the D6, an octahedron for the D8, a pentagonal trapezohedron for the D10, a
