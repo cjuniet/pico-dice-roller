@@ -1,18 +1,22 @@
 # Pico Dice Roller
 
-A dice roller for the Raspberry Pi Pico 2 W (RP2350), or the original Pico
-(RP2040), with a Pimoroni
+A dice roller for the Raspberry Pi Pico 2 W (RP2350) with a Pimoroni
 [Pico Display](https://shop.pimoroni.com/products/pico-display-pack)
 (240×135 ST7789). It rolls one to six D2 (coin), D4, D6, D8, D10, D12, D20,
-D100, Fate dice or rock-paper-scissors, with a short tumbling animation and
-anti-aliased rendering. You can hold some dice and reroll the rest.
+D100, Fate dice or rock-paper-scissors as real 3D dice: they tumble, then come
+to rest with the rolled face towards you. You can hold some dice and reroll
+the rest.
 
-| Setup (four D12) | Roll (one die held, cursor on the last) |
+For the original Pico (RP2040), use the `v1-flat` tag: the same dice drawn
+flat, without 3D.
+
+| Setup (four D20) | Roll (one die held, cursor on the last) |
 |---|---|
 | ![Setup screen](docs/setup.png) | ![Roll screen](docs/roll.png) |
 
-All the dice, as drawn on the display (D8 and up show their lowest and highest
-faces; the highest face of a number die is red):
+All the dice at rest, as drawn on the display. D8 and up show their lowest and
+highest faces, and Fate and rock-paper-scissors one face per symbol (each
+symbol is on two faces of the cube). The highest face of a number die is red:
 
 ![All dice types and their faces](docs/dice.png)
 
@@ -31,16 +35,22 @@ B  +--------------+  Y
 | Roll | hold / release the selected die | reroll the dice that aren't held | next die | previous die |
 | Roll (long press) | new hand: release all dice and roll them all | back to setup | | |
 
-The D6 is a rounded square with pips. The numbered types are flat shapes: a
-triangle for the D4, a diamond for the D8, a kite for the D10 and D100, a
-pentagon for the D12 and a hexagon for the D20. Their highest face is shown in
-red, and setup shows every die on it. A D100 rolls a single number from 1 to
-100.
+Each type is its real solid: a tetrahedron for the D4, a cube with pips for
+the D6, an octahedron for the D8, a pentagonal trapezohedron for the D10, a
+dodecahedron for the D12 and an icosahedron for the D20. They are numbered like
+real dice: opposite faces add up to the number of faces plus one, and 6 and 9
+are dotted from the D8 up. The highest face is shown in red, and setup shows
+every die on it.
+
+A D100 is a pair, as at the table: a tens die (00 to 90) and a units die (0 to
+9), with 00 and 0 reading as 100. Each pair takes two places, so a hand has up
+to three D100s; holding and the cursor act on the whole pair.
 
 The other types use symbols, so nothing depends on a language. The D2 is a coin
-showing 👍 or 👎. A Fate die (DF) shows +, − or a blank face, each a
-third of the time. The rock-paper-scissors die shows the hand gestures ✊ ✋ ✌
-(rock, paper, scissors). For these, setup shows the faces in turn.
+showing 👍 or 👎, and it flips end over end. A Fate die (DF) is a cube with two
++, two − and two blank faces. The rock-paper-scissors die is a cube with each
+of the hand gestures ✊ ✋ ✌ (rock, paper, scissors) on two faces. For these,
+setup shows the faces in turn.
 
 The dice count and type are kept in flash and survive a power cycle. The backlight
 dims after a minute without a button press, and the next press brightens it
@@ -78,23 +88,26 @@ cmake --build build
 ```
 
 The firmware is written to `build/dice.uf2`. It is built for the Pico 2 W by
-default, and only runs on the chip it was built for. For another board, set
-`PICO_BOARD` when configuring a new build directory, for example for the
-original Pico:
+default; for a Pico 2 without wireless, configure with `-DPICO_BOARD=pico2`.
+The wireless chip of the W boards isn't used. Configuring for the original
+Pico stops with an error pointing to the `v1-flat` tag, and the build fails if
+the firmware would grow into the sector where settings are saved.
+
+The 3D maths, the die models, the face labels and the renderer have tests that
+run on the computer, not the Pico (they need a C++17 compiler and pimoroni-pico
+for the font data):
 
 ```sh
-cmake -B build-pico -G Ninja -DPICO_BOARD=pico
-cmake --build build-pico
+cmake -S tests -B build-tests -G Ninja
+cmake --build build-tests
+ctest --test-dir build-tests
 ```
-
-Use `pico2` for a Pico 2 without wireless. The wireless chip of the W boards
-isn't used.
 
 ## Flashing
 
 Hold BOOTSEL while plugging the Pico in, then copy `build/dice.uf2` to the
-drive that appears (`RP2350` on a Pico 2, `RPI-RP2` on the original Pico). A
-new board with nothing on it starts in BOOTSEL mode by itself. Or use
+drive that appears (`RP2350`). A new board with nothing on it starts in
+BOOTSEL mode by itself. Or use
 picotool:
 
 ```sh
@@ -114,25 +127,37 @@ The firmware listens on USB serial (115200 baud) for one-character commands:
 | `a` `b` `x` `y` | press a button |
 | `A` `B` `X` `Y` | long-press a button |
 | `c` | dump the screen as big-endian RGB565, base64-encoded, between `BEGIN cap` and `END` |
+| `f` | dump one frame halfway through the next roll, in the same format |
 | `r` | restart |
 
-After each roll, it prints the frame count and the drawing time per frame.
+After each roll, it prints the frame count and the average and maximum drawing
+time per frame, and for D100 the results (`d100: 37 100 4`).
 
 ## How it works
 
 - **Double-buffered DMA.** DMA sends one framebuffer to the display over SPI
-  while the next frame is drawn into the other one. On the Pico 2 W a roll runs
-  at about 120 fps: drawing a frame takes 3–4 ms, and sending it to the
-  display is the limit. On the original Pico it runs at 65–90 fps, and drawing
-  is the limit.
-- **Anti-aliasing.** Rounded corners, pips and polygon dice are blended from
-  coverage masks, which are computed once and cached. Polygon masks store full
-  rows as spans, so only edge pixels are blended.
+  while the next frame is drawn into the other one. Sending takes about 8 ms,
+  so a roll runs at up to about 120 fps; with six dice it runs at 85 to 120 fps
+  depending on the type (drawing a frame takes 4.5 to 12 ms).
+- **Fair rolls.** The results are drawn at random first. Each die then gets a
+  random spin axis and amount, and its orientation is worked out backwards
+  from its result: it slows smoothly to rest with that face towards you, so
+  the animation never affects the outcome (`models.cpp`: `rest_orientation`,
+  `tumble_at`).
+- **3D renderer** (`render3d.cpp`). Every die is convex and drawn without
+  perspective, so drawing only the faces that point towards the viewer is
+  enough: no depth buffer, no sorting. Each face is flat-shaded by a fixed light
+  and filled row by row; the die's outline is anti-aliased, while edges between
+  two visible faces are not, so no felt shows through. The view is tilted
+  slightly, so a die at rest still shows the edges of its neighbouring faces.
+- **Face labels.** Numbers, pips, +, − and the hands are drawn once per die
+  type into greyscale images (48, 24 and 12 px tall) and mapped onto each face
+  with its position and rotation, smoothed, clipped to the face, and faded out
+  as the face turns away.
 - **Numbers and symbols.** Digits come from the Hershey "sans" stroke font
   bundled with pimoroni-pico, drawn as thick round-ended strokes with
   anti-aliasing. The coin and rock-paper-scissors hands are bitmaps in
-  `emoji.h`, scaled down to the die size on the Pico. All of these are built before the dice
-  start tumbling.
+  `emoji.h`.
 - **Emoji bitmaps.** `emoji.h` is generated, and committed so building needs
   neither Python nor the font. To regenerate it, download `NotoEmoji[wght].ttf`
   from [google/fonts](https://github.com/google/fonts/tree/main/ofl/notoemoji)
@@ -143,8 +168,9 @@ After each roll, it prints the frame count and the drawing time per frame.
 - **Settings.** The dice count and type are stored in the flash sector at
   offset 256 KB, with a magic word and check words. Each type has a fixed id,
   so adding types never changes what a saved setting means. A record from
-  before die types existed loads as D6 with its count. The write is refused if the firmware
-  ever grows into that sector.
+  before die types existed loads as D6 with its count, and a saved D100 count
+  above 3 loads as 3. The build fails if the firmware would grow into that
+  sector, and the write is refused if it ever did.
 - **No tearing control.** The Pico Display doesn't connect the panel's sync
   signal, so frames can't be synchronised with the panel's refresh.
 
