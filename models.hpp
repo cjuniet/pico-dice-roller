@@ -51,3 +51,12 @@ struct Model {
 
 const Model &model(Solid s);
 const Face *face_with_value(const Model &m, int value);
+
+// --- Resting orientation and tumble -------------------------------------------
+// Orientation that shows `f` face-on: normal towards the viewer, label upright.
+Quat rest_orientation(const Face &f);
+
+// A roll spins about `axis` by `angle` in total, slowing to a stop at the rest
+// orientation: q(t) = rotation(axis, angle * (1 - t)^2) * rest, t in [0, 1].
+struct Tumble { Vec3 axis; float angle; };
+Quat tumble_at(const Tumble &t, Quat rest, float time);

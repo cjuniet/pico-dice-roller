@@ -291,3 +291,10 @@ const Face *face_with_value(const Model &m, int value) {
     if (m.faces[f].value == value) return &m.faces[f];
   return nullptr;
 }
+
+Quat rest_orientation(const Face &f) { return from_basis(cross(f.up, f.normal), f.up, f.normal); }
+
+Quat tumble_at(const Tumble &t, Quat rest, float time) {
+  const float u = 1 - fminf(1, fmaxf(0, time));
+  return axis_angle(t.axis, t.angle * u * u) * rest;
+}

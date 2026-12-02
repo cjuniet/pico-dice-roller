@@ -113,6 +113,44 @@ static void test_opposites() {
   }
 }
 
+// --- Resting orientation and tumble -------------------------------------------
+static void test_rest_faces_viewer() {
+  for (Solid s : SOLIDS) {
+    const Model &m = model(s);
+    for (int f = 0; f < m.nfaces; f++) {
+      if (!m.faces[f].value) continue;
+      const Quat q = rest_orientation(m.faces[f]);
+      check_vec(rotate(q, m.faces[f].normal), {0, 0, 1}, 1e-5f);
+      check_vec(rotate(q, m.faces[f].up), {0, 1, 0}, 1e-5f);
+    }
+  }
+}
+
+static void test_tumble_ends_at_rest() {
+  const Quat rest = rest_orientation(*face_with_value(model(Solid::Icosa), 17));
+  const Tumble t{normalize(Vec3{1, 2, 3}), 3.5f * 2 * PI};
+  const Quat q = tumble_at(t, rest, 1);
+  const float sign = q.w * rest.w + q.x * rest.x + q.y * rest.y + q.z * rest.z < 0 ? -1.f : 1.f;
+  CHECK_NEAR(q.w * sign, rest.w, 1e-6);
+  CHECK_NEAR(q.x * sign, rest.x, 1e-6);
+  CHECK_NEAR(q.y * sign, rest.y, 1e-6);
+  CHECK_NEAR(q.z * sign, rest.z, 1e-6);
+}
+
+static void test_tumble_continuous() {
+  const Quat rest = rest_orientation(*face_with_value(model(Solid::Cube), 3));
+  const Tumble t{normalize(Vec3{-1, 0.5f, 2}), 4.5f * 2 * PI};
+  Quat prev = tumble_at(t, rest, 0);
+  float worst = 0;
+  for (int i = 1; i <= 2000; i++) {
+    const Quat q = tumble_at(t, rest, i / 2000.0f);
+    const float d = fabsf(q.w * prev.w + q.x * prev.x + q.y * prev.y + q.z * prev.z);
+    worst = fmaxf(worst, 2 * acosf(fminf(1, d)));  // angle between orientations
+    prev = q;
+  }
+  CHECK(worst < 0.05f);
+}
+
 int main() {
   test_axis_angle_quarter_turn();
   test_matrix_matches_rotate();
@@ -123,5 +161,8 @@ int main() {
   test_label_up();
   test_values();
   test_opposites();
+  test_rest_faces_viewer();
+  test_tumble_ends_at_rest();
+  test_tumble_continuous();
   return check_result();
 }
