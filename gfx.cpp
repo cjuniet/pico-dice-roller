@@ -175,3 +175,50 @@ void fill_mask(int x0, int y0, const ShapeMask &m, uint16_t color) {
   blend_mask(x0, y0, m.edge, color);
 }
 
+
+void blend_px(int x, int y, uint16_t color, int alpha) {
+  if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT || alpha <= 0) return;
+  uint16_t &p = fb[y * WIDTH + x];
+  if (alpha >= 256) {
+    p = swap(color);
+    return;
+  }
+  const uint16_t v = swap(p);
+  const int r = (((color >> 11) & 31) * alpha + ((v >> 11) & 31) * (256 - alpha)) >> 8;
+  const int g = (((color >> 5) & 63) * alpha + ((v >> 5) & 63) * (256 - alpha)) >> 8;
+  const int b = ((color & 31) * alpha + (v & 31) * (256 - alpha)) >> 8;
+  p = swap(uint16_t((r << 11) | (g << 5) | b));
+}
+
+void aa_convex(const float *xs, const float *ys, int n, float radius, uint16_t color) {
+  if (n < 3 || n > MAX_VERTS) return;
+  Core k;
+  k.n = n;
+  float cx = 0, cy = 0, x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
+  for (int i = 0; i < n; i++) {
+    cx += xs[i] / n;
+    cy += ys[i] / n;
+    x0 = fminf(x0, xs[i]); x1 = fmaxf(x1, xs[i]);
+    y0 = fminf(y0, ys[i]); y1 = fmaxf(y1, ys[i]);
+  }
+  for (int i = 0; i < n; i++) {  // outward normals, whatever the winding
+    const int j = (i + 1) % n;
+    float nx = ys[j] - ys[i], ny = xs[i] - xs[j];
+    const float len = sqrtf(nx * nx + ny * ny);
+    if (len <= 0) return;
+    nx /= len;
+    ny /= len;
+    if (nx * (xs[i] - cx) + ny * (ys[i] - cy) < 0) { nx = -nx; ny = -ny; }
+    k.x[i] = xs[i];
+    k.y[i] = ys[i];
+    k.nx[i] = nx;
+    k.ny[i] = ny;
+    k.c[i] = nx * xs[i] + ny * ys[i];
+  }
+  const float far = radius + 1;
+  for (int y = int(floorf(y0 - far)); y <= int(ceilf(y1 + far)); y++)
+    for (int x = int(floorf(x0 - far)); x <= int(ceilf(x1 + far)); x++) {
+      const int a = coverage(core_dist(k, x + 0.5f, y + 0.5f, far), radius);
+      if (a) blend_px(x, y, color, a * 16);
+    }
+}

@@ -23,3 +23,9 @@ add_executable(test_labels test_labels.cpp ../glyphs.cpp ../gfx.cpp ../models.cp
 target_include_directories(test_labels PRIVATE ${PIMORONI_PICO_PATH})
 target_compile_options(test_labels PRIVATE -Wall -Wextra)
 add_test(NAME labels COMMAND test_labels)
+
+add_executable(test_render test_render.cpp ../render3d.cpp ../glyphs.cpp ../gfx.cpp ../models.cpp
+  ${PIMORONI_PICO_PATH}/libraries/hershey_fonts/hershey_fonts_data.cpp)
+target_include_directories(test_render PRIVATE ${PIMORONI_PICO_PATH})
+target_compile_options(test_render PRIVATE -Wall -Wextra)
+add_test(NAME render COMMAND test_render)

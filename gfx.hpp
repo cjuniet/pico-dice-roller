@@ -49,6 +49,11 @@ using Mask = std::vector<MaskPx>;
 int coverage(float dist, float radius);
 void blend_mask(int x0, int y0, const Mask &mask, uint16_t color);
 void fill_rect(int x, int y, int w, int h, uint16_t color);  // clipped
+// Blends one pixel (clipped); alpha 0..256.
+void blend_px(int x, int y, uint16_t color, int alpha);
+// Anti-aliased convex polygon (screen coordinates, n <= MAX_VERTS) grown by
+// `radius` pixels with rounded corners.
+void aa_convex(const float *xs, const float *ys, int n, float radius, uint16_t color);
 void aa_rrect(int x, int y, int w, int h, int r, uint16_t color);
 void aa_circle(float cx, float cy, float radius, uint16_t color);
 float seg_dist(float px, float py, float ax, float ay, float bx, float by);

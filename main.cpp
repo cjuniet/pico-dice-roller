@@ -49,6 +49,7 @@
 #include "dice.hpp"
 #include "gfx.hpp"
 #include "glyphs.hpp"
+#include "render3d.hpp"
 
 using namespace pimoroni;
 
@@ -514,14 +515,45 @@ static int dice_layout(int n, float xs[]) {
 
 // Setup shows the type's name and every die on its highest face, or, for
 // labelled faces, the faces in turn.
+// Face labels of the current type, rebuilt when the type changes.
+static LabelSet labels;
+static int labels_type = -1;
+static const LabelSet *labels_for(int type) {
+  if (labels_type != type) {
+    build_labels(labels, TYPES[type]);
+    labels_type = type;
+  }
+  return &labels;
+}
+
+// Face shown on setup: the highest face, or for symbol dice their faces in turn.
+static int setup_value(const DieType &t, int i) {
+  static const int FATE[] = {1, 5, 3};  // +, -, blank
+  if (t.label == label_fate) return FATE[i % 3];
+  if (t.label == label_rps) return i % 3 + 1;  // fist, hand, victory hand
+  if (t.label == label_coin) return i % 2 + 1;  // thumbs up, down
+  if (t.label == label_tens) return 1;         // 00
+  return t.nfaces;
+}
+
+static DieView rest_view(int type, int value, float cx, float cy, int size, bool held) {
+  const DieType &t = TYPES[type];
+  return {t.solid, rest_orientation(*face_with_value(model(t.solid), value)), cx, cy, float(size), held,
+          labels_for(type)};
+}
+
+static float floor_y(int size) { return DICE_CY + 0.45f * size; }
+
+// Setup shows the type's name and every die at rest.
 static void draw_setup(int count, int type) {
   draw_felt();
   hints("type", "roll", "more", "fewer");
   aa_text(TYPES[type].name, WIDTH / 2.0f, 12, 13, TITLE);
   float xs[MAX_DICE];
   const int size = dice_layout(count, xs);
-  const DieType &t = TYPES[type];
-  for (int i = 0; i < count; i++) draw_any_die(xs[i], DICE_CY, size, type, t.faces ? i % t.sides + 1 : t.sides);
+  labels_for(type);
+  for (int i = 0; i < count; i++) draw_shadow(xs[i], floor_y(size), size, 0);
+  for (int i = 0; i < count; i++) draw_die3d(rest_view(type, setup_value(TYPES[type], i), xs[i], DICE_CY, size, false));
   present();
 }
 

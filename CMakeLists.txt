@@ -28,7 +28,7 @@ include(libraries/pico_graphics/pico_graphics)
 include(drivers/st7789/st7789)
 include(drivers/rgbled/rgbled)
 
-add_executable(dice main.cpp gfx.cpp glyphs.cpp models.cpp)
+add_executable(dice main.cpp gfx.cpp glyphs.cpp models.cpp render3d.cpp)
 target_compile_options(dice PRIVATE -Wall)
 target_link_libraries(dice
   pico_stdlib pico_rand hardware_spi hardware_dma hardware_flash hardware_sync hardware_watchdog

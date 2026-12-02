@@ -177,7 +177,7 @@ Model make_tetra() {
   add_face(m, {0, 1, 3}, 3);
   add_face(m, {0, 2, 1}, 4);
   finish(m);
-  m.label_scale = 0.55f;
+  m.label_scale = 0.75f;
   return m;
 }
 
@@ -203,7 +203,7 @@ Model make_octa() {
   for (int i = 0; i < 8; i++) add_face(m, {i & 1 ? 1 : 0, i & 2 ? 3 : 2, i & 4 ? 5 : 4});
   finish(m);
   number_opposites(m);
-  m.label_scale = 0.55f;
+  m.label_scale = 0.8f;
   return m;
 }
 
@@ -225,7 +225,7 @@ Model make_trapezo() {
   }
   finish(m);
   number_opposites(m);
-  m.label_scale = 0.5f;
+  m.label_scale = 0.65f;
   return m;
 }
 
@@ -241,7 +241,7 @@ Model make_icosa() {
   triangles_by_edge(m, 2);
   finish(m);
   number_opposites(m);
-  m.label_scale = 0.55f;
+  m.label_scale = 0.75f;
   return m;
 }
 
@@ -274,7 +274,7 @@ Model make_dodeca() {
   }
   finish(m);
   number_opposites(m);
-  m.label_scale = 0.6f;
+  m.label_scale = 0.8f;
   return m;
 }
 
