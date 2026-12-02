@@ -40,10 +40,88 @@ static void test_from_basis() {
   check_basis(cross(u, n), u, n);
 }
 
+
+// --- Die models ---------------------------------------------------------------
+#include <set>
+#include <utility>
+
+static const Solid SOLIDS[] = {Solid::Coin, Solid::Tetra, Solid::Cube, Solid::Octa,
+                               Solid::Trapezo, Solid::Dodeca, Solid::Icosa};
+static const int LABELLED[] = {2, 4, 6, 8, 10, 12, 20};  // faces with values, per solid
+
+static void test_closed_convex() {
+  for (Solid s : SOLIDS) {
+    const Model &m = model(s);
+    std::set<std::pair<int, int>> edges;
+    for (int f = 0; f < m.nfaces; f++)
+      for (int i = 0; i < m.faces[f].n; i++) {
+        int a = m.faces[f].v[i], b = m.faces[f].v[(i + 1) % m.faces[f].n];
+        edges.insert({a < b ? a : b, a < b ? b : a});
+      }
+    CHECK(m.nverts - int(edges.size()) + m.nfaces == 2);
+    for (int f = 0; f < m.nfaces; f++)
+      for (int v = 0; v < m.nverts; v++)
+        CHECK(dot(m.verts[v] - m.faces[f].centre, m.faces[f].normal) <= 1e-5f);
+  }
+}
+
+static void test_outward_normals() {
+  for (Solid s : SOLIDS) {
+    const Model &m = model(s);
+    for (int f = 0; f < m.nfaces; f++) {
+      CHECK(dot(m.faces[f].normal, m.faces[f].centre) > 0);
+      CHECK_NEAR(length(m.faces[f].normal), 1, 1e-5);
+    }
+  }
+}
+
+static void test_label_up() {
+  for (Solid s : SOLIDS) {
+    const Model &m = model(s);
+    for (int f = 0; f < m.nfaces; f++) {
+      CHECK_NEAR(length(m.faces[f].up), 1, 1e-5);
+      CHECK_NEAR(dot(m.faces[f].up, m.faces[f].normal), 0, 1e-5);
+    }
+  }
+}
+
+static void test_values() {
+  for (int i = 0; i < 7; i++) {
+    const Model &m = model(SOLIDS[i]);
+    int count[21] = {}, unlabelled = 0;
+    for (int f = 0; f < m.nfaces; f++) {
+      const int v = m.faces[f].value;
+      CHECK(v >= 0 && v <= LABELLED[i]);
+      if (v == 0) unlabelled++;
+      else count[v]++;
+    }
+    for (int v = 1; v <= LABELLED[i]; v++) CHECK(count[v] == 1);
+    CHECK(unlabelled == (SOLIDS[i] == Solid::Coin ? 16 : 0));
+  }
+}
+
+static void test_opposites() {
+  for (int i = 2; i < 7; i++) {  // Cube, Octa, Trapezo, Dodeca, Icosa
+    const Model &m = model(SOLIDS[i]);
+    for (int f = 0; f < m.nfaces; f++) {
+      int opposite = -1;
+      for (int g = 0; g < m.nfaces; g++)
+        if (dot(m.faces[f].normal, m.faces[g].normal) < -0.9999f) opposite = g;
+      CHECK(opposite >= 0);
+      if (opposite >= 0) CHECK(m.faces[f].value + m.faces[opposite].value == LABELLED[i] + 1);
+    }
+  }
+}
+
 int main() {
   test_axis_angle_quarter_turn();
   test_matrix_matches_rotate();
   test_product_order();
   test_from_basis();
+  test_closed_convex();
+  test_outward_normals();
+  test_label_up();
+  test_values();
+  test_opposites();
   return check_result();
 }

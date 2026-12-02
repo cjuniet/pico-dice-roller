@@ -26,3 +26,28 @@ Mat3 to_matrix(Quat q);
 Vec3 rotate(Quat q, Vec3 v);
 // Rotation mapping right -> +x, up -> +y, normal -> +z (orthonormal, right-handed).
 Quat from_basis(Vec3 right, Vec3 up, Vec3 normal);
+
+// --- Die models ---------------------------------------------------------------
+// Every model is centred on the origin with circumradius 1. Faces are convex,
+// listed counter-clockwise seen from outside.
+enum class Solid : uint8_t { Coin, Tetra, Cube, Octa, Trapezo, Dodeca, Icosa };
+
+struct Face {
+  uint8_t n;       // vertex count
+  uint8_t v[16];   // vertex indices
+  Vec3 normal;     // outward unit normal
+  Vec3 centre;     // average of the vertices
+  Vec3 up;         // unit, in the face plane: the top of the face's label
+  float label_r;   // distance from the centre to the nearest edge
+  uint8_t value;   // 1..faces with a label; 0 for the coin's rim
+};
+
+struct Model {
+  uint8_t nverts, nfaces;
+  Vec3 verts[32];
+  Face faces[20];
+  float label_scale;  // label height as a fraction of 2 * label_r
+};
+
+const Model &model(Solid s);
+const Face *face_with_value(const Model &m, int value);
