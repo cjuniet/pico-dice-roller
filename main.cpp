@@ -1,11 +1,14 @@
 // dice - 3D dice roller (D2 to D100, Fate, rock-paper-scissors) for the
-// Raspberry Pi Pico 2 (RP2350) + Pimoroni Pico Display.
+// Raspberry Pi Pico 2 (RP2350) + Pimoroni Pico Display, or the Pimoroni
+// Explorer (RP2350B, DICE_EXPLORER).
 // Started as a C++ port of dice/dice.py: same screens and controls.
 //
-//     A  +--------------+  X
-//        |              |
-//     B  +--------------+  Y
+//     A  +--------------+  X        Explorer:  A  +------+  X
+//        |              |                      B  |      |  Y  (unused)
+//     B  +--------------+  Y                   C  +------+  Z
 //
+// Buttons below are named as on the Pico Display; on the Explorer, B is C
+// and Y is Z.
 // SETUP:  X / A more / fewer dice (1..6, D100: 1..3 pairs), B next die type
 //         (hold: previous), Y roll.
 // ROLL:   X / A next / previous die, B hold / release, Y reroll,
@@ -15,8 +18,9 @@
 // After SLEEP_MS the screen goes off (stand-by); a press only wakes it.
 //
 // How it is built
-//   * Two framebuffers: one is sent to the display by DMA while the next
-//     frame is drawn into the other.
+//   * Two framebuffers: one is sent to the display by DMA (SPI on the Pico
+//     Display, an 8-bit parallel bus clocked by PIO on the Explorer) while
+//     the next frame is drawn into the other.
 //   * Dice are 3D solids (models.cpp) drawn by a small software renderer
 //     (render3d.cpp) with face labels (glyphs.cpp). A roll draws the results
 //     first, then each die tumbles and slows to rest on its result face; the
@@ -24,7 +28,8 @@
 //   * A D100 is a pair of dice (tens, units): one hand entry, two dice.
 //   * The dice count and type are kept in one flash sector (SETTINGS_OFFSET).
 //
-// USB serial commands (debugging): a/b/x/y press, A/B/X/Y hold,
+// USB serial commands (debugging): a/b/x/y press, A/B/X/Y hold (Explorer:
+// a/c/x/z, A/C/X/Z),
 // c dumps the screen (raw big-endian RGB565, base64, between BEGIN cap / END),
 // f dumps one frame halfway through the next roll,
 // r restarts. Opening the port at 1200 baud reboots into BOOTSEL (Pico SDK).
@@ -36,6 +41,7 @@
 
 #include "hardware/dma.h"
 #include "hardware/flash.h"
+#include "hardware/pio.h"
 #include "hardware/spi.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
@@ -58,6 +64,7 @@ constexpr int MIN_DICE = 1, MAX_DICE = 6;
 constexpr uint32_t HOLD_MS = 700, DEBOUNCE_MS = 30;
 constexpr uint32_t ROLL_MS = 1000;  // tumbling time
 constexpr int LIFT = 6;             // pixels a held die is raised
+constexpr int MAX_DIE = WIDTH >= 320 ? 96 : 64;  // largest die (slot size) in pixels
 constexpr uint32_t DIM_MS = 60000;  // idle time before the backlight dims
 constexpr uint32_t SLEEP_MS = 5 * 60000;  // idle time before stand-by (backlight off, panel asleep)
 constexpr int BRIGHT = 204, DIM = 60;  // backlight levels, 0..255 (gamma-corrected by the driver)
@@ -70,8 +77,68 @@ static uint16_t fb_a[WIDTH * HEIGHT], fb_b[WIDTH * HEIGHT];
 uint16_t *fb = fb_a;             // being drawn (gfx.hpp)
 static uint16_t *front = fb_b;   // on screen (or being sent)
 
+// The pimoroni-pico driver sets the bus up; frames go out through our own DMA
+// channel, so drawing the next frame overlaps sending this one. bus_put()
+// sends one byte, bus_drain() waits until the bus has sent it all.
+#if DICE_EXPLORER
+// Explorer: 8-bit parallel bus, clocked out by a PIO state machine on pio1.
+// The driver doesn't get the backlight pin: it would switch the backlight on
+// at the end of its set-up, showing whatever the panel memory holds.
+static const ParallelPins PINS = {EXPLORER_LCD_CS_PIN, EXPLORER_LCD_RS_PIN, EXPLORER_LCD_WR_PIN,
+                                  EXPLORER_LCD_RD_PIN, EXPLORER_LCD_DB0_PIN, PIN_UNUSED};
+static ST7789 *make_display() { return new ST7789(WIDTH, HEIGHT, ROTATE_0, PINS); }
+static uint bus_sm;
+
+// Backlight PWM, gamma-corrected like the driver's set_backlight(); off until set.
+static void backlight_init() {
+  const uint slice = pwm_gpio_to_slice_num(EXPLORER_BACKLIGHT_PIN);
+  pwm_config cfg = pwm_get_default_config();
+  pwm_config_set_wrap(&cfg, 65535);
+  pwm_init(slice, &cfg, true);
+  pwm_set_gpio_level(EXPLORER_BACKLIGHT_PIN, 0);
+  gpio_set_function(EXPLORER_BACKLIGHT_PIN, GPIO_FUNC_PWM);
+}
+static void set_backlight(uint8_t level) {
+  pwm_set_gpio_level(EXPLORER_BACKLIGHT_PIN, uint16_t(powf(level / 255.0f, 2.8f) * 65535.0f + 0.5f));
+}
+
+// The driver keeps its state machine private; it is the only one it claims on pio1.
+static void bus_init() {
+  int sm = 0;
+  while (sm < 4 && !pio_sm_is_claimed(pio1, sm)) sm++;
+  hard_assert(sm < 4);
+  bus_sm = uint(sm);
+}
+static volatile void *bus_fifo() { return &pio1->txf[bus_sm]; }
+static uint bus_dreq() { return pio_get_dreq(pio1, bus_sm, true); }
+static void bus_put(uint8_t b) { pio_sm_put_blocking(pio1, bus_sm, uint32_t(b) << 24); }  // shifts out MSB first
+// The FIFO can be empty while the last byte is still being clocked out; the
+// state machine stalls only once it has finished. The stall flag is set on
+// every cycle it waits, so clear it only once the FIFO is empty: before that,
+// a stall from just before the last write landed would end the wait early.
+static void bus_drain() {
+  const uint32_t stall = 1u << (PIO_FDEBUG_TXSTALL_LSB + bus_sm);
+  while (!pio_sm_is_tx_fifo_empty(pio1, bus_sm)) tight_loop_contents();
+  pio1->fdebug = stall;  // write 1 to clear; set again while it waits for data
+  while (!(pio1->fdebug & stall)) tight_loop_contents();
+}
+#else
+// Pico Display: SPI.
 static const SPIPins PINS = get_spi_pins(BG_SPI_FRONT);
-static ST7789 st7789(WIDTH, HEIGHT, ROTATE_0, false, PINS);
+static ST7789 *make_display() { return new ST7789(WIDTH, HEIGHT, ROTATE_0, false, PINS); }
+static ST7789 *st7789;
+static void backlight_init() {}  // the driver has it, dark until set
+static void panel_wait_settled() {}
+static void set_backlight(uint8_t level) { st7789->set_backlight(level); }
+
+static void bus_init() {}
+static volatile void *bus_fifo() { return &spi_get_hw(PINS.spi)->dr; }
+static uint bus_dreq() { return spi_get_dreq(PINS.spi, true); }
+static void bus_put(uint8_t b) { spi_write_blocking(PINS.spi, &b, 1); }
+static void bus_drain() {
+  while (spi_is_busy(PINS.spi)) tight_loop_contents();
+}
+#endif
 static PicoGraphics_PenRGB565 gfx(WIDTH, HEIGHT, fb_a);
 
 static int dma_ch = -1;
@@ -80,27 +147,94 @@ static bool sending = false;
 static void flush_wait() {
   if (!sending) return;
   dma_channel_wait_for_finish_blocking(dma_ch);
-  while (spi_is_busy(PINS.spi)) tight_loop_contents();
+  bus_drain();
   gpio_put(PINS.cs, 1);
   sending = false;
 }
 
-static void flush_init() {
+// Sends a command byte; the bus is left selected, in data mode.
+static void command(uint8_t cmd) {
+  gpio_put(PINS.dc, 0);
+  gpio_put(PINS.cs, 0);
+  bus_put(cmd);
+  bus_drain();
+  gpio_put(PINS.dc, 1);
+}
+
+#if DICE_EXPLORER
+// A command with its parameters, then the bus is released.
+static void command(uint8_t cmd, const char *data, size_t len) {
+  command(cmd);
+  for (size_t i = 0; i < len; i++) bus_put(uint8_t(data[i]));
+  bus_drain();
+  gpio_put(PINS.cs, 1);
+}
+
+// Just after the panel is switched on, it shows noise for a moment even once
+// its memory holds a frame; the backlight waits until then. Measured: on at
+// about 150 ms after DISPON flashed, 3 s didn't; the datasheet gives no figure.
+constexpr uint32_t PANEL_SETTLE_MS = 500;
+static absolute_time_t panel_settled_at;
+static void panel_wait_settled() { sleep_until(panel_settled_at); }
+
+// The driver's own set-up can lose commands on the parallel bus: it raises DC
+// as soon as the PIO FIFO is empty, possibly before the command byte has been
+// clocked out, so the panel can take it as data. After a reset the panel keeps
+// the settings of an earlier boot, but from power-on it can stay in its
+// defaults (portrait, wrong window: a shifted, garbled picture). So the same
+// 320x240 set-up is sent again through command(), which waits for each byte.
+static void panel_init() {
+  command(0x01, nullptr, 0);  // SWRESET
+  sleep_ms(150);
+  command(0x35, nullptr, 0);  // TEON
+  command(0x3A, "\x05", 1);  // COLMOD: 16 bits per pixel
+  command(0xB2, "\x0c\x0c\x00\x33\x33", 5);  // PORCTRL
+  command(0xC0, "\x2c", 1);  // LCMCTRL
+  command(0xC2, "\x01", 1);  // VDVVRHEN
+  command(0xC3, "\x12", 1);  // VRHS
+  command(0xC4, "\x20", 1);  // VDVS
+  command(0xD0, "\xa4\xa1", 2);  // PWCTRL1
+  command(0xC6, "\x0f", 1);  // FRCTRL2
+  command(0xB0, "\x00\xc0", 2);  // RAMCTRL
+  command(0xB7, "\x35", 1);  // GCTRL
+  command(0xBB, "\x1f", 1);  // VCOMS
+  command(0xE0, "\xD0\x08\x11\x08\x0C\x15\x39\x33\x50\x36\x13\x14\x29\x2D", 14);  // GMCTRP1
+  command(0xE1, "\xD0\x08\x10\x08\x06\x06\x39\x44\x51\x0B\x16\x14\x2F\x31", 14);  // GMCTRN1
+  command(0x21, nullptr, 0);  // INVON
+  command(0x11, nullptr, 0);  // SLPOUT
+  command(0x29, nullptr, 0);  // DISPON
+  panel_settled_at = make_timeout_time_ms(PANEL_SETTLE_MS);
+  sleep_ms(100);
+  command(0x2A, "\x00\x00\x01\x3f", 4);  // CASET 0..319
+  command(0x2B, "\x00\x00\x00\xef", 4);  // RASET 0..239
+  command(0x36, "\x70", 1);  // MADCTL: COL_ORDER | SWAP_XY | SCAN_ORDER
+}
+#endif
+
+// The driver is created here rather than at static init, so that on the
+// Explorer our set-up follows its own.
+static void display_init() {
+  backlight_init();
+#if DICE_EXPLORER
+  make_display();  // sets up pins, PIO and the panel; not used afterwards
+#else
+  st7789 = make_display();
+#endif
+  bus_init();
+#if DICE_EXPLORER
+  panel_init();
+#endif
   dma_ch = dma_claim_unused_channel(true);
   dma_channel_config c = dma_channel_get_default_config(dma_ch);
   channel_config_set_transfer_data_size(&c, DMA_SIZE_8);
-  channel_config_set_dreq(&c, spi_get_dreq(PINS.spi, true));
-  dma_channel_configure(dma_ch, &c, &spi_get_hw(PINS.spi)->dr, nullptr, 0, false);
+  channel_config_set_dreq(&c, bus_dreq());
+  dma_channel_configure(dma_ch, &c, bus_fifo(), nullptr, 0, false);
 }
 
 // Show the frame just drawn, and start drawing the next one in the other buffer.
 static void present() {
   flush_wait();
-  const uint8_t ramwr = 0x2C;
-  gpio_put(PINS.dc, 0);
-  gpio_put(PINS.cs, 0);
-  spi_write_blocking(PINS.spi, &ramwr, 1);
-  gpio_put(PINS.dc, 1);
+  command(0x2C);  // RAMWR
   dma_channel_transfer_from_buffer_now(dma_ch, fb, sizeof(fb_a));
   sending = true;
   front = fb;
@@ -112,10 +246,7 @@ static void present() {
 // Sleep in/out commands need 5 ms before the next command.
 static void panel_sleep(bool on) {
   flush_wait();
-  const uint8_t cmd = on ? 0x10 : 0x11;  // SLPIN, SLPOUT
-  gpio_put(PINS.dc, 0);
-  gpio_put(PINS.cs, 0);
-  spi_write_blocking(PINS.spi, &cmd, 1);
+  command(on ? 0x10 : 0x11);  // SLPIN, SLPOUT
   gpio_put(PINS.cs, 1);
   sleep_ms(5);
 }
@@ -173,9 +304,19 @@ struct Key {
   }
 };
 
-// Button A top left, B bottom left, X top right, Y bottom right.
+// One button per screen corner, in role order: top left, bottom left, top
+// right, bottom right. KEY_NAMES are their printed labels, also the serial
+// commands (lower case: press, upper case: hold).
+#if DICE_EXPLORER
+// A B C down the left side, X Y Z down the right; the middle ones are unused.
+static Key keys[] = {{Role::FEWER_PREV, EXPLORER_SW_A_PIN}, {Role::TYPE_HOLD, EXPLORER_SW_C_PIN},
+                     {Role::MORE_NEXT, EXPLORER_SW_X_PIN}, {Role::ROLL, EXPLORER_SW_Z_PIN}};
+static const char KEY_NAMES[] = "ACXZ", KEY_PRESS[] = "acxz";
+#else
 static Key keys[] = {{Role::FEWER_PREV, PicoDisplay::A}, {Role::TYPE_HOLD, PicoDisplay::B},
                      {Role::MORE_NEXT, PicoDisplay::X}, {Role::ROLL, PicoDisplay::Y}};
+static const char KEY_NAMES[] = "ABXY", KEY_PRESS[] = "abxy";
+#endif
 
 // ---------------------------------------------------------------------------
 // Settings: one flash sector well past the end of this program. That region
@@ -242,7 +383,8 @@ static void text_centered(const char *s, int y, uint16_t color) {
 }
 
 // Small round key badge plus a label in a screen corner.
-static void hint(const char *key, const char *label, bool right, bool bottom) {
+static void hint(char name, const char *label, bool right, bool bottom) {
+  const char key[] = {name, 0};
   const int y = bottom ? HEIGHT - 8 : 7;
   const int bx = right ? WIDTH - 8 : 7;
   const int w = gfx.measure_text(label, 1);
@@ -253,11 +395,12 @@ static void hint(const char *key, const char *label, bool right, bool bottom) {
   gfx.text(label, Point(right ? bx - 10 - w : bx + 10, y - 3), WIDTH, 1);
 }
 
-static void hints(const char *a, const char *b, const char *x, const char *y) {
-  hint("A", a, false, false);
-  hint("B", b, false, true);
-  hint("X", x, true, false);
-  hint("Y", y, true, true);
+// Labels in role order: top left, bottom left, top right, bottom right.
+static void hints(const char *tl, const char *bl, const char *tr, const char *br) {
+  hint(KEY_NAMES[0], tl, false, false);
+  hint(KEY_NAMES[1], bl, false, true);
+  hint(KEY_NAMES[2], tr, true, false);
+  hint(KEY_NAMES[3], br, true, true);
 }
 
 constexpr float DICE_CY = 14 + (HEIGHT - 28) / 2.0f;  // vertical centre of the dice row
@@ -266,7 +409,7 @@ constexpr float DICE_CY = 14 + (HEIGHT - 28) / 2.0f;  // vertical centre of the 
 static int dice_layout(int n, float xs[]) {
   const int gap = n == 5 ? 8 : (n == 6 ? 6 : 12);  // tighter gaps when space runs out
   int size = (WIDTH - 16 - (n - 1) * gap) / n;     // 8 px each side for the cursor ring
-  if (size > 64) size = 64;
+  if (size > MAX_DIE) size = MAX_DIE;
   const int total_w = n * size + (n - 1) * gap;
   const float x0 = (WIDTH - total_w) / 2.0f + size / 2.0f;
   for (int i = 0; i < n; i++) xs[i] = x0 + i * (size + gap);
@@ -481,8 +624,8 @@ static int poll_events(Event out[], int max) {
     if (c == 'c') dump_screen();
     else if (c == 'r') watchdog_reboot(0, 0, 0);
     else if (c == 'f') capture_mid_roll = true;
-    else if (strchr("abxy", c)) out[n++] = {keys[strchr("abxy", c) - "abxy"].role, false};
-    else if (strchr("ABXY", c)) out[n++] = {keys[strchr("ABXY", c) - "ABXY"].role, true};
+    else if (strchr(KEY_PRESS, c)) out[n++] = {keys[strchr(KEY_PRESS, c) - KEY_PRESS].role, false};
+    else if (strchr(KEY_NAMES, c)) out[n++] = {keys[strchr(KEY_NAMES, c) - KEY_NAMES].role, true};
   }
   return n;
 }
@@ -492,12 +635,14 @@ static int poll_events(Event out[], int max) {
 // ---------------------------------------------------------------------------
 int main() {
   stdio_init_all();
+#if !DICE_EXPLORER  // the Explorer has no RGB LED
   static RGBLED led(PicoDisplay::LED_R, PicoDisplay::LED_G, PicoDisplay::LED_B);
   led.set_rgb(0, 0, 0);  // LED off for good
+#endif
   for (Key &k : keys) k.init();
   rng_state = get_rand_32() | 1;
 
-  flush_init();
+  display_init();
   gfx.set_font("bitmap8");
   render_felt(FELT_TOP, FELT_BOTTOM, 1234);
 
@@ -511,7 +656,9 @@ int main() {
   auto shown = [&] { return std::min(count, max_count(type)); };
   draw_setup(shown(), type);
   int backlight = BRIGHT;
-  st7789.set_backlight(backlight);  // after the first frame, so no garbage shows
+  flush_wait();
+  panel_wait_settled();
+  set_backlight(uint8_t(backlight));  // once the first frame is on the panel, so no garbage shows
   uint32_t last_active = now_ms();
   bool asleep = false;
 
@@ -581,7 +728,7 @@ int main() {
     const int target = idle >= SLEEP_MS ? 0 : (idle >= DIM_MS ? DIM : BRIGHT);
     if (backlight != target) {
       backlight = target > backlight ? target : (backlight - FADE_STEP > target ? backlight - FADE_STEP : target);
-      st7789.set_backlight(uint8_t(backlight));
+      set_backlight(uint8_t(backlight));
     }
     if (!asleep && idle >= SLEEP_MS && backlight == 0) {
       panel_sleep(true);

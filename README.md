@@ -2,7 +2,8 @@
 
 A dice roller for the Raspberry Pi Pico 2 W (RP2350) with a Pimoroni
 [Pico Display](https://shop.pimoroni.com/products/pico-display-pack)
-(240×135 ST7789). It rolls one to six D2 (coin), D4, D6, D8, D10, D12, D20,
+(240×135 ST7789), or for the Pimoroni
+[Explorer](https://shop.pimoroni.com/products/explorer) (RP2350B, 320×240). It rolls one to six D2 (coin), D4, D6, D8, D10, D12, D20,
 D100, Fate dice or rock-paper-scissors as real 3D dice: they tumble, then come
 to rest with the rolled face towards you. You can hold some dice and reroll
 the rest.
@@ -34,6 +35,11 @@ B  +--------------+  Y
 | Setup (long press) | | previous die type | | |
 | Roll | previous die | hold / release the selected die | next die | reroll the dice that aren't held |
 | Roll (long press) | | back to setup | | new hand: release all dice and roll them all |
+
+On the Explorer, the buttons in the corners do the same jobs: A and C down the
+left side stand for A and B, X and Z down the right for X and Y. B and Y, in
+the middle, are unused. The dice can be larger there (up to 96 px instead of
+64).
 
 Each type is its real solid: a tetrahedron for the D4, a cube with pips for
 the D6, an octahedron for the D8, a pentagonal trapezohedron for the D10, a
@@ -89,7 +95,14 @@ cmake --build build
 
 The firmware is written to `build/dice.uf2`. It is built for the Pico 2 W by
 default; for a Pico 2 without wireless, configure with `-DPICO_BOARD=pico2`.
-The wireless chip of the W boards isn't used. Configuring for the original
+The wireless chip of the W boards isn't used. For the Explorer, configure a
+separate build directory with `-DPICO_BOARD=pimoroni_explorer`:
+
+```sh
+cmake -B build-explorer -G Ninja -DPICO_BOARD=pimoroni_explorer
+cmake --build build-explorer
+```
+ Configuring for the original
 Pico stops with an error pointing to the `v1-flat` tag, and the build fails if
 the firmware would grow into the sector where settings are saved.
 
@@ -124,8 +137,8 @@ The firmware listens on USB serial (115200 baud) for one-character commands:
 
 | Command | Action |
 |---|---|
-| `a` `b` `x` `y` | press a button |
-| `A` `B` `X` `Y` | long-press a button |
+| `a` `b` `x` `y` | press a button (Explorer: `a` `c` `x` `z`) |
+| `A` `B` `X` `Y` | long-press a button (Explorer: `A` `C` `X` `Z`) |
 | `c` | dump the screen as big-endian RGB565, base64-encoded, between `BEGIN cap` and `END` |
 | `f` | dump one frame halfway through the next roll, in the same format |
 | `r` | restart |
@@ -138,7 +151,21 @@ time per frame, and for D100 the results (`d100: 37 100 4`).
 - **Double-buffered DMA.** DMA sends one framebuffer to the display over SPI
   while the next frame is drawn into the other one. Sending takes about 8 ms,
   so a roll runs at up to about 120 fps; with six dice it runs at 85 to 120 fps
-  depending on the type (drawing a frame takes 4.5 to 12 ms).
+  depending on the type (drawing a frame takes 4.5 to 12 ms). On the Explorer
+  the display is on an 8-bit parallel bus: Pimoroni's driver sets the panel up
+  and runs a PIO state machine that clocks the bytes out, and our own DMA
+  channel feeds it. Before switching the panel between command and data, the
+  code waits for the state machine to stall with its FIFO empty, so the last
+  byte has really been sent.
+- **Explorer panel start-up.** The driver's own set-up commands can be lost
+  on the parallel bus: it switches from command to data as soon as the PIO
+  FIFO is empty, which can be before the command byte has gone out. From
+  power-on, the panel can then stay in its default orientation and window
+  (a shifted, garbled picture). After a reset button press it still has the
+  settings of an earlier start, so this only shows from power-on. The same
+  set-up is therefore sent again with the waiting described above. The panel
+  also shows noise for a moment after it is switched on, so the backlight
+  stays off until 500 ms after that.
 - **Fair rolls.** The results are drawn at random first. Each die then gets a
   random spin axis and amount, and its orientation is worked out backwards
   from its result: it slows smoothly to rest with that face towards you, so

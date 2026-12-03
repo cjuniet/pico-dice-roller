@@ -5,8 +5,13 @@
 #include <cstdint>
 #include <vector>
 
+#if DICE_EXPLORER  // Pimoroni Explorer: 2.8" 320x240
+constexpr int WIDTH = 320, HEIGHT = 240;
+constexpr int FELT_W = 64;  // felt rendered as a strip, tiled across the screen
+#else  // Pico Display: 1.14" 240x135
 constexpr int WIDTH = 240, HEIGHT = 135;
 constexpr int FELT_W = 48;  // felt rendered as a strip, tiled across the screen
+#endif
 static_assert(WIDTH % FELT_W == 0, "felt strip must tile the screen");
 
 // ---------------------------------------------------------------------------
