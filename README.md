@@ -37,14 +37,12 @@ B  +--------------+  Y
 | Roll (long press) | | back to setup | | new hand: release all dice and roll them all |
 
 On the Explorer (A B C down the left side, X Y Z down the right), the six
-buttons give the long presses their own buttons:
+buttons give every action its own button, and there are no long presses:
 
 | Screen | A | B | C | X | Y | Z |
 |---|---|---|---|---|---|---|
 | Setup | fewer dice | previous die type | new hand | more dice | next die type | roll |
 | Roll | previous die | back to setup | new hand | next die | hold / release the selected die | reroll the dice that aren't held |
-
-The long presses of Y and Z still work as on the Pico Display's B and Y.
 
 The dice are larger on the Explorer: one die is up to 96 px, and from three
 dice on they go in two rows (up to 82 px, with the B and Y hints between the
@@ -147,7 +145,7 @@ The firmware listens on USB serial (115200 baud) for one-character commands:
 | Command | Action |
 |---|---|
 | `a` `b` `x` `y` | press a button (Explorer: `a` `b` `c` `x` `y` `z`) |
-| `A` `B` `X` `Y` | long-press a button (Explorer: `A` `B` `C` `X` `Y` `Z`) |
+| `A` `B` `X` `Y` | long-press a button (Pico Display only) |
 | `p` | dump the screen as big-endian RGB565, base64-encoded, between `BEGIN cap` and `END` |
 | `f` | dump one frame halfway through the next roll, in the same format |
 | `r` | restart |

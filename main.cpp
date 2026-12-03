@@ -8,13 +8,14 @@
 //     B  +--------------+  Y                   C  +------+  Z
 //
 // Buttons below are named as on the Pico Display. On the Explorer, its B is Y
-// and its Y is Z; B does a long press of Y (previous type / back to SETUP) and
-// C a long press of Z (new hand). There, 3 to 6 dice go in two rows.
+// and its Y is Z, and there are no long presses: B does the previous type /
+// back to SETUP, C a new hand. There, 3 to 6 dice go in two rows.
 // SETUP:  X / A more / fewer dice (1..6, D100: 1..3 pairs), B next die type
 //         (hold: previous), Y roll.
 // ROLL:   X / A next / previous die, B hold / release, Y reroll,
 //         hold B back to SETUP, hold Y new hand.
-// A long press on a button with no hold action counts as a normal press.
+// A long press on a button with no hold action counts as a normal press
+// (Pico Display only).
 // The backlight dims after DIM_MS without a press; any press brightens it.
 // After SLEEP_MS the screen goes off (stand-by); a press only wakes it.
 //
@@ -63,6 +64,11 @@ using namespace pimoroni;
 
 constexpr int MIN_DICE = 1, MAX_DICE = 6;
 constexpr uint32_t HOLD_MS = 700, DEBOUNCE_MS = 30;
+#if DICE_EXPLORER
+constexpr bool LONG_PRESSES = false;  // every action has its own button
+#else
+constexpr bool LONG_PRESSES = true;   // four buttons: some actions are long presses
+#endif
 constexpr uint32_t ROLL_MS = 1000;  // tumbling time
 constexpr int LIFT = 6;             // pixels a held die is raised
 constexpr int MAX_DIE = WIDTH >= 320 ? 96 : 64;  // largest die (slot size) in pixels
@@ -288,7 +294,7 @@ struct Key {
         down = true;
         held = false;
         down_at = now;
-      } else if (!held && now - down_at >= HOLD_MS) {
+      } else if (LONG_PRESSES && !held && now - down_at >= HOLD_MS) {
         held = true;
         ev = {role, true};
         return !ignore;
@@ -312,8 +318,8 @@ struct Key {
 // upper case: hold).
 #if DICE_EXPLORER
 // A B C down the left side, X Y Z down the right. Y has the type / hold role;
-// B and C are shortcuts for long presses: B for Y's (previous type / back to
-// setup), C for Z's (new hand).
+// B and C do what long presses do on the Pico Display: B the type / hold
+// role's (previous type / back to setup), C the roll role's (new hand).
 static Key keys[] = {{Role::FEWER_PREV, EXPLORER_SW_A_PIN}, {Role::ROLL, EXPLORER_SW_C_PIN, true},
                      {Role::MORE_NEXT, EXPLORER_SW_X_PIN}, {Role::ROLL, EXPLORER_SW_Z_PIN},
                      {Role::TYPE_HOLD, EXPLORER_SW_B_PIN, true}, {Role::TYPE_HOLD, EXPLORER_SW_Y_PIN}};
@@ -703,7 +709,7 @@ static int poll_events(Event out[], int max) {
     else if (strchr(KEY_PRESS, c)) {
       const Key &k = keys[strchr(KEY_PRESS, c) - KEY_PRESS];
       out[n++] = {k.role, k.as_hold};
-    } else if (strchr(KEY_NAMES, c)) out[n++] = {keys[strchr(KEY_NAMES, c) - KEY_NAMES].role, true};
+    } else if (LONG_PRESSES && strchr(KEY_NAMES, c)) out[n++] = {keys[strchr(KEY_NAMES, c) - KEY_NAMES].role, true};
   }
   return n;
 }
