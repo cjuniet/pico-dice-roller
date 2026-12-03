@@ -6,7 +6,7 @@
 
 static uint16_t buffer[WIDTH * HEIGHT];
 uint16_t *fb = buffer;
-static Band band = {0, HEIGHT};
+static Band band = {0, WIDTH, 0, HEIGHT};
 Band current_band() { return band; }
 
 static const uint16_t BG = rgb(10, 40, 60);
@@ -88,31 +88,46 @@ static void draw_frame(const LabelSet *labels) {
 }
 
 // Two cores each draw one band of the frame; together they must give exactly
-// the frame drawn whole, wherever the split falls (through a die too).
+// the frame drawn whole, wherever the split falls (through a die too), and
+// each band leaves the other alone.
 static void test_bands_match_whole_frame() {
   static LabelSet labels;
   build_labels(labels, TYPES[6]);  // D20
   render_felt(FELT_TOP, FELT_BOTTOM, 1234);
   static uint16_t whole[WIDTH * HEIGHT];
-  band = {0, HEIGHT};
+  band = {0, WIDTH, 0, HEIGHT};
   draw_frame(&labels);
   memcpy(whole, buffer, sizeof(buffer));
-  for (int split : {1, HEIGHT / 3, HEIGHT / 2, HEIGHT / 2 + 1, HEIGHT - 1}) {
+  for (int split : {1, HEIGHT / 3, HEIGHT / 2, HEIGHT / 2 + 1, HEIGHT - 1}) {  // rows
     clear();
-    band = {0, split};
+    band = {0, WIDTH, 0, split};
     draw_frame(&labels);
-    band = {split, HEIGHT};
+    band = {0, WIDTH, split, HEIGHT};
     draw_frame(&labels);
     CHECK(memcmp(whole, buffer, sizeof(buffer)) == 0);
   }
-  // And each band leaves the other alone.
+  for (int split : {1, WIDTH / 3, WIDTH / 2, WIDTH / 2 + 1, WIDTH - 1}) {  // columns, the middle die cut too
+    clear();
+    band = {0, split, 0, HEIGHT};
+    draw_frame(&labels);
+    band = {split, WIDTH, 0, HEIGHT};
+    draw_frame(&labels);
+    CHECK(memcmp(whole, buffer, sizeof(buffer)) == 0);
+  }
   clear();
-  band = {0, HEIGHT / 2};
+  band = {0, WIDTH, 0, HEIGHT / 2};
   draw_frame(&labels);
   bool untouched = true;
   for (int i = WIDTH * (HEIGHT / 2); i < WIDTH * HEIGHT; i++) untouched &= buffer[i] == swap(BG);
   CHECK(untouched);
-  band = {0, HEIGHT};
+  clear();
+  band = {0, WIDTH / 2, 0, HEIGHT};
+  draw_frame(&labels);
+  untouched = true;
+  for (int y = 0; y < HEIGHT; y++)
+    for (int x = WIDTH / 2; x < WIDTH; x++) untouched &= buffer[y * WIDTH + x] == swap(BG);
+  CHECK(untouched);
+  band = {0, WIDTH, 0, HEIGHT};
 }
 
 int main() {

@@ -1,5 +1,6 @@
 #include "gfx.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 
@@ -34,8 +35,11 @@ void render_felt(uint32_t top, uint32_t bottom, uint32_t seed) {
 void draw_felt() {
   const Band band = current_band();
   for (int y = band.y0; y < band.y1; y++)
-    for (int x = 0; x < WIDTH; x += FELT_W)
-      memcpy(&fb[y * WIDTH + x], &felt[y * FELT_W], FELT_W * sizeof(uint16_t));
+    for (int x = band.x0; x < band.x1;) {  // the strip repeats every FELT_W columns
+      const int off = x % FELT_W, n = std::min(FELT_W - off, band.x1 - x);
+      memcpy(&fb[y * WIDTH + x], &felt[y * FELT_W + off], n * sizeof(uint16_t));
+      x += n;
+    }
 }
 
 // ---------------------------------------------------------------------------

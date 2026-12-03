@@ -152,14 +152,16 @@ static void bus_drain() {
 static PicoGraphics_PenRGB565 gfx(WIDTH, HEIGHT, fb_a);
 
 // ---------------------------------------------------------------------------
-// Second core: rolling frames are drawn in two bands of rows, the top one by
-// core 0 and the bottom one by core 1. Every pixel belongs to one band, and
+// Second core: rolling frames are drawn in two bands of columns, the left
+// half by core 0 and the right half by core 1. The dice rows are centred, so
+// each half holds about the same work. Every pixel belongs to one band, and
 // each core draws everything in the same order, so the frame is exactly the
 // one a single core would draw. Core 1 waits for a job and signals when it
 // is done with two semaphores: the inter-core FIFO is not free, as the
 // multicore lockout that flash_safe_execute() relies on drains it.
 // ---------------------------------------------------------------------------
-static Band bands[2] = {{0, HEIGHT}, {0, HEIGHT}};
+constexpr Band WHOLE = {0, WIDTH, 0, HEIGHT};
+static Band bands[2] = {WHOLE, WHOLE};
 Band current_band() { return bands[get_core_num()]; }
 
 using Job = void (*)(const void *);
@@ -182,16 +184,16 @@ static void core1_start() {
   multicore_launch_core1(core1_main);
 }
 
-// Draws one frame with both cores: rows above `split` here, the rest on core 1.
-static void draw_split(Job fn, const void *arg, int split) {
+// Draws one frame with both cores: the left half here, the right half on core 1.
+static void draw_split(Job fn, const void *arg) {
   job = fn;
   job_arg = arg;
-  bands[0] = {0, split};
-  bands[1] = {split, HEIGHT};
+  bands[0] = {0, WIDTH / 2, 0, HEIGHT};
+  bands[1] = {WIDTH / 2, WIDTH, 0, HEIGHT};
   sem_release(&job_ready);
   fn(arg);
   sem_acquire_blocking(&job_done);
-  bands[0] = {0, HEIGHT};
+  bands[0] = WHOLE;
 }
 
 static int dma_ch = -1;
@@ -501,9 +503,7 @@ constexpr int MID_GAP = 16;
 constexpr int TWO_ROW_MAX = int((MID_Y - MID_GAP / 2 - LIFT - DICE_TOP) / 1.06f);
 
 // Where the dice go: their size and centres.
-// `split` is the row between the two cores' bands: between the rows, or
-// through the middle of a single row.
-struct Layout { int size, split; float x[MAX_DICE], y[MAX_DICE]; };
+struct Layout { int size; float x[MAX_DICE], y[MAX_DICE]; };
 
 // Size of n dice in a row `width` pixels wide, and the gap between them.
 static int row_size(int n, int width, int &gap) {
@@ -582,11 +582,9 @@ static Layout layout(int type, int count) {
   }
   if (top_size > l.size) {
     l.size = top_size;
-    l.split = MID_Y;
     place_row(l, 0, top, top_gap, MID_Y - MID_GAP / 2.0f - 0.56f * l.size);
     place_row(l, top, dice - top, top_gap, MID_Y + MID_GAP / 2.0f + 0.5f * l.size + LIFT);
   } else {
-    l.split = int(DICE_CY);
     place_row(l, 0, dice, gap, DICE_CY);
   }
   if (per == 2)
@@ -721,7 +719,7 @@ static void roll(Hand &h) {
       bounce[d] = h.die_held(d) ? LIFT : 12 * fabsf(sinf(float(M_PI) * hops[d] * time)) * (1 - time);
     frame.bounce = bounce;
     frame.time = time;
-    draw_split(draw_roll_frame, &frame, l.split);
+    draw_split(draw_roll_frame, &frame);
     const uint32_t us = uint32_t(time_us_64() - t0);
     draw_us += us;
     max_us = us > max_us ? us : max_us;

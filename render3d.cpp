@@ -173,7 +173,7 @@ void fill_face(const FaceEdges &e, uint16_t color) {
       }
     }
     if (!any) continue;
-    const int xa = std::max(0, int(ceilf(lo - 0.5f))), xb = std::min(WIDTH - 1, int(floorf(hi - 0.5f)));
+    const int xa = std::max(band.x0, int(ceilf(lo - 0.5f))), xb = std::min(band.x1 - 1, int(floorf(hi - 0.5f)));
     int fa = int(ceilf(full_lo - 0.5f)), fb = int(floorf(full_hi - 0.5f));
     if (!full) fa = 1, fb = 0;  // empty
     uint16_t *row = fb_row(y);
@@ -229,7 +229,7 @@ void draw_label(const Projected &p, const FaceEdges &edges, const DieView &v, in
   }
   const Band band = current_band();
   const int ya = std::max(band.y0, int(floorf(y0))), yb = std::min(band.y1 - 1, int(ceilf(y1)));
-  const int xa = std::max(0, int(floorf(x0))), xb = std::min(WIDTH - 1, int(ceilf(x1)));
+  const int xa = std::max(band.x0, int(floorf(x0))), xb = std::min(band.x1 - 1, int(ceilf(x1)));
   for (int y = ya; y <= yb; y++)
     for (int x = xa; x <= xb; x++) {
       const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
@@ -250,8 +250,9 @@ void draw_shadow(float cx, float floor_y, float size, float height_above) {
   const float rx = 0.4f * size * f, ry = 0.11f * size * f, alpha = 0.5f * f;
   const Band band = current_band();
   const int ya = std::max(band.y0, int(floor_y - ry) - 1), yb = std::min(band.y1 - 1, int(floor_y + ry) + 1);
+  const int xa = std::max(band.x0, int(cx - rx) - 1), xb = std::min(band.x1 - 1, int(cx + rx) + 1);
   for (int y = ya; y <= yb; y++)
-    for (int x = int(cx - rx) - 1; x <= int(cx + rx) + 1; x++) {
+    for (int x = xa; x <= xb; x++) {
       const float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - floor_y) / ry;
       const float a = alpha * smoothstep(1.0f, 0.4f, sqrtf(dx * dx + dy * dy));
       if (a > 0) blend_px(x, y, SHADOW, int(a * 256));

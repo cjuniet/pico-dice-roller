@@ -200,15 +200,18 @@ time per frame, and for D100 the results (`d100: 37 100 4`).
 - **Felt background.** A dithered vertical gradient with a little noise,
   rendered once at startup.
 - **Two cores.** A rolling frame is drawn by both cores, each in its own band
-  of rows: the top band on core 0, the bottom one on core 1, split between
-  the two rows of dice or through the middle of a single row. Both draw the
-  felt, the shadows and every die in the same order but write only their own
-  rows, so the frame is exactly the one a single core would draw (a host test
-  checks this). Core 1 waits on a semaphore, not the inter-core FIFO: the
+  of columns: the left half on core 0, the right half on core 1. The rows of
+  dice are centred, so each half holds about the same work whatever the
+  count. Both cores draw the felt, the shadows and every die in the same order
+  but write only their own pixels, so the frame is exactly the one a single
+  core would draw (a host test checks this, for splits by rows and by
+  columns). Core 1 waits on a semaphore, not the inter-core FIFO: the
   multicore lockout that `flash_safe_execute()` uses to pause core 1 while the
-  settings sector is rewritten drains that FIFO. On the Explorer this took six
-  82 px D6 from 33 to 19 ms a frame (30 to 53 fps), three D100 pairs from 23
-  to 16 ms, and two dice to the display's limit of about 98 fps.
+  settings sector is rewritten drains that FIFO. On the Explorer, frames take
+  10.7 ms for three D6, 17 ms for five and 20 ms for six (one core: 33 ms for
+  six), 14 ms for three D100 pairs, and two dice reach the display's limit of
+  about 98 fps. Splitting by rows instead was 1 ms faster for six dice, which
+  it divides evenly, but slower for three and five.
 - **Memory on the Explorer.** Its two framebuffers take 300 KB, leaving
   about 159 KB of heap. The face labels of the old type are freed before the
   new ones are built: reusing their memory, as the Pico Display build could
