@@ -36,10 +36,19 @@ B  +--------------+  Y
 | Roll | previous die | hold / release the selected die | next die | reroll the dice that aren't held |
 | Roll (long press) | | back to setup | | new hand: release all dice and roll them all |
 
-On the Explorer, the buttons in the corners do the same jobs: A and C down the
-left side stand for A and B, X and Z down the right for X and Y. B and Y, in
-the middle, are unused. The dice can be larger there (up to 96 px instead of
-64).
+On the Explorer (A B C down the left side, X Y Z down the right), the six
+buttons give the long presses their own buttons:
+
+| Screen | A | B | C | X | Y | Z |
+|---|---|---|---|---|---|---|
+| Setup | fewer dice | previous die type | new hand | more dice | next die type | roll |
+| Roll | previous die | back to setup | new hand | next die | hold / release the selected die | reroll the dice that aren't held |
+
+The long presses of Y and Z still work as on the Pico Display's B and Y.
+
+The dice are larger on the Explorer: one die is up to 96 px, and from three
+dice on they go in two rows (up to 82 px, with the B and Y hints between the
+rows). A D100 pair always stays in one row.
 
 Each type is its real solid: a tetrahedron for the D4, a cube with pips for
 the D6, an octahedron for the D8, a pentagonal trapezohedron for the D10, a
@@ -137,9 +146,9 @@ The firmware listens on USB serial (115200 baud) for one-character commands:
 
 | Command | Action |
 |---|---|
-| `a` `b` `x` `y` | press a button (Explorer: `a` `c` `x` `z`) |
-| `A` `B` `X` `Y` | long-press a button (Explorer: `A` `C` `X` `Z`) |
-| `c` | dump the screen as big-endian RGB565, base64-encoded, between `BEGIN cap` and `END` |
+| `a` `b` `x` `y` | press a button (Explorer: `a` `b` `c` `x` `y` `z`) |
+| `A` `B` `X` `Y` | long-press a button (Explorer: `A` `B` `C` `X` `Y` `Z`) |
+| `p` | dump the screen as big-endian RGB565, base64-encoded, between `BEGIN cap` and `END` |
 | `f` | dump one frame halfway through the next roll, in the same format |
 | `r` | restart |
 
@@ -192,6 +201,11 @@ time per frame, and for D100 the results (`d100: 37 100 4`).
   (needs Pillow).
 - **Felt background.** A dithered vertical gradient with a little noise,
   rendered once at startup.
+- **Memory on the Explorer.** Its two framebuffers take 300 KB, leaving
+  about 159 KB of heap. The face labels of the old type are freed before the
+  new ones are built: reusing their memory, as the Pico Display build could
+  afford, kept room for the D20's labels on top of D100's second set and ran
+  out of memory (167 KB, 128 KB when freed first).
 - **Settings.** The dice count and type are stored in the flash sector at
   offset 256 KB, with a magic word and check words. Each type has a fixed id,
   so adding types never changes what a saved setting means. A record from

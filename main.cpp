@@ -4,11 +4,12 @@
 // Started as a C++ port of dice/dice.py: same screens and controls.
 //
 //     A  +--------------+  X        Explorer:  A  +------+  X
-//        |              |                      B  |      |  Y  (unused)
+//        |              |                      B  |      |  Y
 //     B  +--------------+  Y                   C  +------+  Z
 //
-// Buttons below are named as on the Pico Display; on the Explorer, B is C
-// and Y is Z.
+// Buttons below are named as on the Pico Display. On the Explorer, its B is Y
+// and its Y is Z; B does a long press of Y (previous type / back to SETUP) and
+// C a long press of Z (new hand). There, 3 to 6 dice go in two rows.
 // SETUP:  X / A more / fewer dice (1..6, D100: 1..3 pairs), B next die type
 //         (hold: previous), Y roll.
 // ROLL:   X / A next / previous die, B hold / release, Y reroll,
@@ -29,8 +30,8 @@
 //   * The dice count and type are kept in one flash sector (SETTINGS_OFFSET).
 //
 // USB serial commands (debugging): a/b/x/y press, A/B/X/Y hold (Explorer:
-// a/c/x/z, A/C/X/Z),
-// c dumps the screen (raw big-endian RGB565, base64, between BEGIN cap / END),
+// a/b/c/x/y/z, A/B/C/X/Y/Z),
+// p dumps the screen (raw big-endian RGB565, base64, between BEGIN cap / END),
 // f dumps one frame halfway through the next roll,
 // r restarts. Opening the port at 1200 baud reboots into BOOTSEL (Pico SDK).
 
@@ -270,6 +271,7 @@ struct Event { Role role; bool hold; };
 struct Key {
   Role role;
   uint pin;
+  bool as_hold = false;  // every press counts as a long press
   bool down = false, held = false, ignore = false;  // ignore: drop this press's events
   uint32_t down_at = 0;
 
@@ -296,7 +298,7 @@ struct Key {
       const bool ignored = ignore;
       ignore = false;
       if (now - down_at >= DEBOUNCE_MS && !held && !ignored) {
-        ev = {role, false};
+        ev = {role, as_hold};
         return true;
       }
     }
@@ -304,14 +306,18 @@ struct Key {
   }
 };
 
-// One button per screen corner, in role order: top left, bottom left, top
-// right, bottom right. KEY_NAMES are their printed labels, also the serial
-// commands (lower case: press, upper case: hold).
+// One button per screen corner, in order: top left, bottom left, top right,
+// bottom right, then the Explorer's middle left and middle right. KEY_NAMES
+// are their printed labels, also the serial commands (lower case: press,
+// upper case: hold).
 #if DICE_EXPLORER
-// A B C down the left side, X Y Z down the right; the middle ones are unused.
-static Key keys[] = {{Role::FEWER_PREV, EXPLORER_SW_A_PIN}, {Role::TYPE_HOLD, EXPLORER_SW_C_PIN},
-                     {Role::MORE_NEXT, EXPLORER_SW_X_PIN}, {Role::ROLL, EXPLORER_SW_Z_PIN}};
-static const char KEY_NAMES[] = "ACXZ", KEY_PRESS[] = "acxz";
+// A B C down the left side, X Y Z down the right. Y has the type / hold role;
+// B and C are shortcuts for long presses: B for Y's (previous type / back to
+// setup), C for Z's (new hand).
+static Key keys[] = {{Role::FEWER_PREV, EXPLORER_SW_A_PIN}, {Role::ROLL, EXPLORER_SW_C_PIN, true},
+                     {Role::MORE_NEXT, EXPLORER_SW_X_PIN}, {Role::ROLL, EXPLORER_SW_Z_PIN},
+                     {Role::TYPE_HOLD, EXPLORER_SW_B_PIN, true}, {Role::TYPE_HOLD, EXPLORER_SW_Y_PIN}};
+static const char KEY_NAMES[] = "ACXZBY", KEY_PRESS[] = "acxzby";
 #else
 static Key keys[] = {{Role::FEWER_PREV, PicoDisplay::A}, {Role::TYPE_HOLD, PicoDisplay::B},
                      {Role::MORE_NEXT, PicoDisplay::X}, {Role::ROLL, PicoDisplay::Y}};
@@ -382,10 +388,15 @@ static void text_centered(const char *s, int y, uint16_t color) {
   gfx.text(s, Point((WIDTH - w) / 2, y), WIDTH, 1);
 }
 
-// Small round key badge plus a label in a screen corner.
-static void hint(char name, const char *label, bool right, bool bottom) {
+// Dice area: below the title, above the bottom hints. MID_Y is its middle,
+// where the Explorer's middle buttons have their hints.
+constexpr int DICE_TOP = 24, DICE_BOTTOM = HEIGHT - 14;
+constexpr int MID_Y = (DICE_TOP + DICE_BOTTOM) / 2;
+
+// Small round key badge plus a label at a screen edge (row 0 top, 1 middle, 2 bottom).
+static void hint(char name, const char *label, bool right, int row) {
   const char key[] = {name, 0};
-  const int y = bottom ? HEIGHT - 8 : 7;
+  const int y = row == 0 ? 7 : (row == 1 ? MID_Y : HEIGHT - 8);
   const int bx = right ? WIDTH - 8 : 7;
   const int w = gfx.measure_text(label, 1);
   aa_circle(bx + 0.5f, y + 0.5f, 6, HINT_KEY);
@@ -395,25 +406,64 @@ static void hint(char name, const char *label, bool right, bool bottom) {
   gfx.text(label, Point(right ? bx - 10 - w : bx + 10, y - 3), WIDTH, 1);
 }
 
-// Labels in role order: top left, bottom left, top right, bottom right.
-static void hints(const char *tl, const char *bl, const char *tr, const char *br) {
-  hint(KEY_NAMES[0], tl, false, false);
-  hint(KEY_NAMES[1], bl, false, true);
-  hint(KEY_NAMES[2], tr, true, false);
-  hint(KEY_NAMES[3], br, true, true);
+// Hint labels in KEY_NAMES order; the middle ones only on the Explorer.
+using Hints = const char *const[6];
+#if DICE_EXPLORER
+static Hints SETUP_HINTS = {"fewer", "new hand", "more", "roll", "prev type", "next type"};
+static Hints ROLL_HINTS = {"prev", "new hand", "next", "roll", "setup", "hold"};
+#else
+static Hints SETUP_HINTS = {"fewer", "type", "more", "roll", nullptr, nullptr};
+static Hints ROLL_HINTS = {"prev", "hold / setup", "next", "roll / new", nullptr, nullptr};
+#endif
+
+static void hints(Hints labels) {
+  for (int i = 0; i < 6; i++)
+    if (labels[i]) hint(KEY_NAMES[i], labels[i], i == 2 || i == 3 || i == 5, i < 4 ? (i % 2) * 2 : 1);
 }
 
-constexpr float DICE_CY = 14 + (HEIGHT - 28) / 2.0f;  // vertical centre of the dice row
+// Width taken at each side by the middle hints (badge, label, a margin); a
+// single row of dice stays clear of it. Zero on the Pico Display.
+static int side_hint_width() {
+  static int w = -1;
+  if (w < 0) {
+    w = 0;
+    for (const auto *labels : {&SETUP_HINTS, &ROLL_HINTS})
+      for (int i = 4; i < 6; i++)
+        if ((*labels)[i]) w = std::max(w, 17 + int(gfx.measure_text((*labels)[i], 1)) + 4);
+  }
+  return w;
+}
 
-// Centres (xs) and size of n dice in a row.
-static int dice_layout(int n, float xs[]) {
-  const int gap = n == 5 ? 8 : (n == 6 ? 6 : 12);  // tighter gaps when space runs out
-  int size = (WIDTH - 16 - (n - 1) * gap) / n;     // 8 px each side for the cursor ring
-  if (size > MAX_DIE) size = MAX_DIE;
-  const int total_w = n * size + (n - 1) * gap;
-  const float x0 = (WIDTH - total_w) / 2.0f + size / 2.0f;
-  for (int i = 0; i < n; i++) xs[i] = x0 + i * (size + gap);
-  return size;
+constexpr float DICE_CY = 14 + (HEIGHT - 28) / 2.0f;  // vertical centre of a single row
+
+// Two rows only on the Explorer: on the Pico Display they would be too small.
+// The rows leave a MID_GAP band for the middle hints; a die reaches from
+// 0.5 size (plus LIFT when held) above its centre to 0.56 size below (shadow).
+#if DICE_EXPLORER
+constexpr bool TWO_ROWS = true;
+#else
+constexpr bool TWO_ROWS = false;
+#endif
+constexpr int MID_GAP = 16;
+constexpr int TWO_ROW_MAX = int((MID_Y - MID_GAP / 2 - LIFT - DICE_TOP) / 1.06f);
+
+// Where the dice go: their size and centres.
+struct Layout { int size; float x[MAX_DICE], y[MAX_DICE]; };
+
+// Size of n dice in a row `width` pixels wide, and the gap between them.
+static int row_size(int n, int width, int &gap) {
+  gap = n == 5 ? 8 : (n == 6 ? 6 : 12);  // tighter gaps when space runs out
+  return std::min(MAX_DIE, (width - 16 - (n - 1) * gap) / n);  // 8 px each side for the cursor ring
+}
+
+// Centres n dice, from die `first`, in a row at height cy.
+static void place_row(Layout &l, int first, int n, int gap, float cy) {
+  const int total_w = n * l.size + (n - 1) * gap;
+  const float x0 = (WIDTH - total_w) / 2.0f + l.size / 2.0f;
+  for (int i = 0; i < n; i++) {
+    l.x[first + i] = x0 + i * (l.size + gap);
+    l.y[first + i] = cy;
+  }
 }
 
 // A D100 is a pair of dice (tens, units): one hand entry, two dice on screen.
@@ -423,10 +473,20 @@ static int dice_count(int type, int count) { return is_d100(type) ? 2 * count : 
 static int entry_of(int type, int die) { return is_d100(type) ? die / 2 : die; }
 
 // Face labels of the current type (D100: tens and units), rebuilt when the type changes.
+// The old labels are freed first: reusing their memory would keep room for the
+// largest set (D20) on top of D100's second set, more than the Explorer's heap
+// holds next to its two 150 KB framebuffers (D100 after D20: 167 KB, 128 KB
+// when freed first, of about 159 KB).
 static LabelSet labels, units_labels;
 static int labels_type = -1;
+static void free_labels(LabelSet &set) {  // in place: a whole LabelSet is too big for the stack
+  for (LabelBitmap &b : set.by_value)
+    for (std::vector<uint8_t> &px : b.px) std::vector<uint8_t>().swap(px);
+}
 static const LabelSet *labels_for(int type, int die = 0) {
   if (labels_type != type) {
+    free_labels(labels);
+    free_labels(units_labels);
     build_labels(labels, TYPES[type]);
     if (is_d100(type)) build_labels(units_labels, D100_UNITS);
     labels_type = type;
@@ -451,29 +511,45 @@ static DieView rest_view(int type, int die, int value, float cx, float cy, int s
           labels_for(type, die)};
 }
 
-static float floor_y(int size) { return DICE_CY + 0.45f * size; }
+static float floor_y(const Layout &l, int die) { return l.y[die] + 0.45f * l.size; }
 
-// Slots for the dice of `count` hand entries; the two dice of a pair sit closer.
-static int layout(int type, int count, float xs[]) {
-  const int size = dice_layout(dice_count(type, count), xs);
-  if (is_d100(type))
+// Slots for the dice of `count` hand entries: one row, or two when that makes
+// them bigger. The top row takes the extra entry, and the two dice of a D100
+// pair sit closer and share a row.
+static Layout layout(int type, int count) {
+  const int per = is_d100(type) ? 2 : 1, dice = count * per;
+  Layout l;
+  int gap, top = 0, top_gap = 0, top_size = 0;
+  l.size = row_size(dice, WIDTH - 2 * side_hint_width(), gap);
+  if (TWO_ROWS && count > 1) {
+    top = (count + 1) / 2 * per;
+    top_size = std::min(row_size(top, WIDTH, top_gap), TWO_ROW_MAX);
+  }
+  if (top_size > l.size) {
+    l.size = top_size;
+    place_row(l, 0, top, top_gap, MID_Y - MID_GAP / 2.0f - 0.56f * l.size);
+    place_row(l, top, dice - top, top_gap, MID_Y + MID_GAP / 2.0f + 0.5f * l.size + LIFT);
+  } else {
+    place_row(l, 0, dice, gap, DICE_CY);
+  }
+  if (per == 2)
     for (int i = 0; i < count; i++) {
-      xs[2 * i] += 3;
-      xs[2 * i + 1] -= 3;
+      l.x[2 * i] += 3;
+      l.x[2 * i + 1] -= 3;
     }
-  return size;
+  return l;
 }
 
 // Setup shows the type's name and every die at rest.
 static void draw_setup(int count, int type) {
   draw_felt();
-  hints("fewer", "type", "more", "roll");
+  hints(SETUP_HINTS);
   aa_text(TYPES[type].name, WIDTH / 2.0f, 12, 13, TITLE);
-  float xs[MAX_DICE];
-  const int size = layout(type, count, xs), dice = dice_count(type, count);
-  for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, 0);
+  const Layout l = layout(type, count);
+  const int dice = dice_count(type, count);
+  for (int d = 0; d < dice; d++) draw_shadow(l.x[d], floor_y(l, d), l.size, 0);
   for (int d = 0; d < dice; d++)
-    draw_die3d(rest_view(type, d, setup_value(TYPES[type], is_d100(type) ? 0 : d), xs[d], DICE_CY, size, false));
+    draw_die3d(rest_view(type, d, setup_value(TYPES[type], is_d100(type) ? 0 : d), l.x[d], l.y[d], l.size, false));
   present();
 }
 
@@ -499,21 +575,21 @@ struct Hand {
 };
 
 // A die at rest in its slot: held dice are raised and tinted.
-static DieView hand_view(const Hand &h, int die, const float xs[], int size) {
+static DieView hand_view(const Hand &h, int die, const Layout &l) {
   const bool held = h.die_held(die);
-  return rest_view(h.type, die, h.values[die], xs[die], DICE_CY - (held ? LIFT : 0), size, held);
+  return rest_view(h.type, die, h.values[die], l.x[die], l.y[die] - (held ? LIFT : 0), l.size, held);
 }
 
 static void draw_roll(const Hand &h, const char *message = nullptr) {
   draw_felt();
-  hints("prev", "hold / setup", "next", "roll / new");
+  hints(ROLL_HINTS);
   if (message) text_centered(message, 15, GOLD);
-  float xs[MAX_DICE];
-  const int size = layout(h.type, h.n, xs), dice = h.dice();
-  for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, h.die_held(d) ? LIFT : 0);
+  const Layout l = layout(h.type, h.n);
+  const int dice = h.dice();
+  for (int d = 0; d < dice; d++) draw_shadow(l.x[d], floor_y(l, d), l.size, h.die_held(d) ? LIFT : 0);
   for (int d = 0; d < dice; d++)  // rings first, so a pair's second ring stays behind its first die
-    if (entry_of(h.type, d) == h.cursor) draw_cursor3d(hand_view(h, d, xs, size));
-  for (int d = 0; d < dice; d++) draw_die3d(hand_view(h, d, xs, size));
+    if (entry_of(h.type, d) == h.cursor) draw_cursor3d(hand_view(h, d, l));
+  for (int d = 0; d < dice; d++) draw_die3d(hand_view(h, d, l));
   present();
 }
 
@@ -537,7 +613,7 @@ static void roll(Hand &h) {
   const int dice = h.dice();
   Quat rest[MAX_DICE];
   Tumble tumble[MAX_DICE];
-  float hops[MAX_DICE], xs[MAX_DICE];
+  float hops[MAX_DICE];
   for (int d = 0; d < dice; d++) {
     if (h.die_held(d)) continue;
     h.values[d] = randint(1, t.nfaces);
@@ -547,7 +623,7 @@ static void roll(Hand &h) {
     tumble[d] = {axis, uniform(2.5f, 4.5f) * 2 * float(M_PI)};
     hops[d] = uniform(1.5f, 2.5f);  // bounce rhythm
   }
-  const int size = layout(h.type, h.n, xs);
+  const Layout l = layout(h.type, h.n);
   labels_for(h.type);
 
   const uint32_t start = now_ms();
@@ -559,10 +635,10 @@ static void roll(Hand &h) {
     for (int d = 0; d < dice; d++)
       bounce[d] = h.die_held(d) ? LIFT : 12 * fabsf(sinf(float(M_PI) * hops[d] * time)) * (1 - time);
     draw_felt();
-    for (int d = 0; d < dice; d++) draw_shadow(xs[d], floor_y(size), size, bounce[d]);
+    for (int d = 0; d < dice; d++) draw_shadow(l.x[d], floor_y(l, d), l.size, bounce[d]);
     for (int d = 0; d < dice; d++) {
-      if (h.die_held(d)) draw_die3d(hand_view(h, d, xs, size));
-      else draw_die3d({t.solid, tumble_at(tumble[d], rest[d], time), xs[d], DICE_CY - bounce[d], float(size), false,
+      if (h.die_held(d)) draw_die3d(hand_view(h, d, l));
+      else draw_die3d({t.solid, tumble_at(tumble[d], rest[d], time), l.x[d], l.y[d] - bounce[d], float(l.size), false,
                        labels_for(h.type, d)});
     }
     const uint32_t us = uint32_t(time_us_64() - t0);
@@ -621,11 +697,13 @@ static int poll_events(Event out[], int max) {
     if (n < max && k.poll(now, out[n])) n++;
   int c;
   while (n < max && (c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
-    if (c == 'c') dump_screen();
+    if (c == 'p') dump_screen();  // not a button letter on either board
     else if (c == 'r') watchdog_reboot(0, 0, 0);
     else if (c == 'f') capture_mid_roll = true;
-    else if (strchr(KEY_PRESS, c)) out[n++] = {keys[strchr(KEY_PRESS, c) - KEY_PRESS].role, false};
-    else if (strchr(KEY_NAMES, c)) out[n++] = {keys[strchr(KEY_NAMES, c) - KEY_NAMES].role, true};
+    else if (strchr(KEY_PRESS, c)) {
+      const Key &k = keys[strchr(KEY_PRESS, c) - KEY_PRESS];
+      out[n++] = {k.role, k.as_hold};
+    } else if (strchr(KEY_NAMES, c)) out[n++] = {keys[strchr(KEY_NAMES, c) - KEY_NAMES].role, true};
   }
   return n;
 }
