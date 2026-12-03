@@ -5,6 +5,7 @@
 #include <string>
 
 uint16_t *fb = nullptr;  // gfx.cpp draws into this; the label code never does
+Band current_band() { return {0, HEIGHT}; }
 
 static const DieType &type_named(const char *name) {
   for (const DieType &t : TYPES)

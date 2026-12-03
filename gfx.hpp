@@ -42,6 +42,12 @@ constexpr uint16_t PIP_EVEN = rgb(196, 32, 44);
 // The framebuffer being drawn (RGB565, byte-swapped), defined in main.cpp.
 extern uint16_t *fb;
 
+// Rows that draw_felt, draw_shadow and draw_die3d write: y0 <= y < y1. The
+// whole screen, or one core's band when both cores draw a frame, each writing
+// only its own rows. Defined by the program (main.cpp: per core).
+struct Band { int y0, y1; };
+Band current_band();
+
 // Python's round(): ties to even, which rintf does in the default rounding mode.
 inline int pyround(float v) { return int(rintf(v)); }
 

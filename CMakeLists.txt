@@ -31,8 +31,8 @@ include(drivers/rgbled/rgbled)
 add_executable(dice main.cpp gfx.cpp glyphs.cpp models.cpp render3d.cpp)
 target_compile_options(dice PRIVATE -Wall)
 target_link_libraries(dice
-  pico_stdlib pico_rand hardware_spi hardware_dma hardware_flash hardware_sync hardware_watchdog
-  pico_graphics st7789 rgbled)
+  pico_stdlib pico_rand pico_multicore pico_flash hardware_spi hardware_dma hardware_flash hardware_sync
+  hardware_watchdog pico_graphics st7789 rgbled)
 # Pimoroni Explorer (-DPICO_BOARD=pimoroni_explorer): 320x240 parallel display, six buttons.
 if(PICO_BOARD STREQUAL "pimoroni_explorer")
   target_compile_definitions(dice PRIVATE DICE_EXPLORER=1)

@@ -157,8 +157,8 @@ time per frame, and for D100 the results (`d100: 37 100 4`).
 
 - **Double-buffered DMA.** DMA sends one framebuffer to the display over SPI
   while the next frame is drawn into the other one. Sending takes about 8 ms,
-  so a roll runs at up to about 120 fps; with six dice it runs at 85 to 120 fps
-  depending on the type (drawing a frame takes 4.5 to 12 ms). On the Explorer
+  so a roll runs at up to about 120 fps; with six dice it ran at 85 to 120 fps
+  depending on the type when drawn by one core (4.5 to 12 ms a frame). On the Explorer
   the display is on an 8-bit parallel bus: Pimoroni's driver sets the panel up
   and runs a PIO state machine that clocks the bytes out, and our own DMA
   channel feeds it. Before switching the panel between command and data, the
@@ -199,6 +199,16 @@ time per frame, and for D100 the results (`d100: 37 100 4`).
   (needs Pillow).
 - **Felt background.** A dithered vertical gradient with a little noise,
   rendered once at startup.
+- **Two cores.** A rolling frame is drawn by both cores, each in its own band
+  of rows: the top band on core 0, the bottom one on core 1, split between
+  the two rows of dice or through the middle of a single row. Both draw the
+  felt, the shadows and every die in the same order but write only their own
+  rows, so the frame is exactly the one a single core would draw (a host test
+  checks this). Core 1 waits on a semaphore, not the inter-core FIFO: the
+  multicore lockout that `flash_safe_execute()` uses to pause core 1 while the
+  settings sector is rewritten drains that FIFO. On the Explorer this took six
+  82 px D6 from 33 to 19 ms a frame (30 to 53 fps), three D100 pairs from 23
+  to 16 ms, and two dice to the display's limit of about 98 fps.
 - **Memory on the Explorer.** Its two framebuffers take 300 KB, leaving
   about 159 KB of heap. The face labels of the old type are freed before the
   new ones are built: reusing their memory, as the Pico Display build could

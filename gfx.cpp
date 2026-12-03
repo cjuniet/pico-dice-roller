@@ -32,7 +32,8 @@ void render_felt(uint32_t top, uint32_t bottom, uint32_t seed) {
 }
 
 void draw_felt() {
-  for (int y = 0; y < HEIGHT; y++)
+  const Band band = current_band();
+  for (int y = band.y0; y < band.y1; y++)
     for (int x = 0; x < WIDTH; x += FELT_W)
       memcpy(&fb[y * WIDTH + x], &felt[y * FELT_W], FELT_W * sizeof(uint16_t));
 }

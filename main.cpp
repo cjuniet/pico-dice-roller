@@ -47,7 +47,10 @@
 #include "hardware/spi.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
+#include "pico/flash.h"
+#include "pico/multicore.h"
 #include "pico/rand.h"
+#include "pico/sem.h"
 #include "pico/stdlib.h"
 
 #include "drivers/rgbled/rgbled.hpp"
@@ -147,6 +150,49 @@ static void bus_drain() {
 }
 #endif
 static PicoGraphics_PenRGB565 gfx(WIDTH, HEIGHT, fb_a);
+
+// ---------------------------------------------------------------------------
+// Second core: rolling frames are drawn in two bands of rows, the top one by
+// core 0 and the bottom one by core 1. Every pixel belongs to one band, and
+// each core draws everything in the same order, so the frame is exactly the
+// one a single core would draw. Core 1 waits for a job and signals when it
+// is done with two semaphores: the inter-core FIFO is not free, as the
+// multicore lockout that flash_safe_execute() relies on drains it.
+// ---------------------------------------------------------------------------
+static Band bands[2] = {{0, HEIGHT}, {0, HEIGHT}};
+Band current_band() { return bands[get_core_num()]; }
+
+using Job = void (*)(const void *);
+static Job job;
+static const void *job_arg;
+static semaphore_t job_ready, job_done;  // their spin locks also order memory
+
+static void core1_main() {
+  multicore_lockout_victim_init();  // lets flash_safe_execute() pause this core
+  for (;;) {
+    sem_acquire_blocking(&job_ready);
+    job(job_arg);
+    sem_release(&job_done);
+  }
+}
+
+static void core1_start() {
+  sem_init(&job_ready, 0, 1);
+  sem_init(&job_done, 0, 1);
+  multicore_launch_core1(core1_main);
+}
+
+// Draws one frame with both cores: rows above `split` here, the rest on core 1.
+static void draw_split(Job fn, const void *arg, int split) {
+  job = fn;
+  job_arg = arg;
+  bands[0] = {0, split};
+  bands[1] = {split, HEIGHT};
+  sem_release(&job_ready);
+  fn(arg);
+  sem_acquire_blocking(&job_done);
+  bands[0] = {0, HEIGHT};
+}
 
 static int dma_ch = -1;
 static bool sending = false;
@@ -366,10 +412,11 @@ static void save_settings(int count, int type) {
   Settings s{SETTINGS_MAGIC, n, ~n, t, ~t ^ n ^ TYPE_SALT};
   memcpy(page, &s, sizeof(s));
   flush_wait();
-  uint32_t irq = save_and_disable_interrupts();
-  flash_range_erase(SETTINGS_OFFSET, FLASH_SECTOR_SIZE);
-  flash_range_program(SETTINGS_OFFSET, page, FLASH_PAGE_SIZE);
-  restore_interrupts(irq);
+  // Core 1 runs from flash too, so it is paused while the sector is rewritten.
+  flash_safe_execute([](void *p) {
+    flash_range_erase(SETTINGS_OFFSET, FLASH_SECTOR_SIZE);
+    flash_range_program(SETTINGS_OFFSET, static_cast<const uint8_t *>(p), FLASH_PAGE_SIZE);
+  }, page, 100);
 }
 
 // ---------------------------------------------------------------------------
@@ -454,7 +501,9 @@ constexpr int MID_GAP = 16;
 constexpr int TWO_ROW_MAX = int((MID_Y - MID_GAP / 2 - LIFT - DICE_TOP) / 1.06f);
 
 // Where the dice go: their size and centres.
-struct Layout { int size; float x[MAX_DICE], y[MAX_DICE]; };
+// `split` is the row between the two cores' bands: between the rows, or
+// through the middle of a single row.
+struct Layout { int size, split; float x[MAX_DICE], y[MAX_DICE]; };
 
 // Size of n dice in a row `width` pixels wide, and the gap between them.
 static int row_size(int n, int width, int &gap) {
@@ -533,9 +582,11 @@ static Layout layout(int type, int count) {
   }
   if (top_size > l.size) {
     l.size = top_size;
+    l.split = MID_Y;
     place_row(l, 0, top, top_gap, MID_Y - MID_GAP / 2.0f - 0.56f * l.size);
     place_row(l, top, dice - top, top_gap, MID_Y + MID_GAP / 2.0f + 0.5f * l.size + LIFT);
   } else {
+    l.split = int(DICE_CY);
     place_row(l, 0, dice, gap, DICE_CY);
   }
   if (per == 2)
@@ -611,6 +662,32 @@ static Vec3 random_axis() {
   }
 }
 
+// One frame of a roll, drawn by both cores (draw_split): only reads its inputs.
+struct RollFrame {
+  const Hand *h;
+  const Layout *l;
+  const Quat *rest;
+  const Tumble *tumble;
+  const float *bounce;
+  const LabelSet *labels[2];  // even and odd dice (D100: tens, units)
+  float time;
+};
+
+static void draw_roll_frame(const void *arg) {
+  const RollFrame &f = *static_cast<const RollFrame *>(arg);
+  const Hand &h = *f.h;
+  const Layout &l = *f.l;
+  const Solid solid = TYPES[h.type].solid;
+  const int dice = h.dice();
+  draw_felt();
+  for (int d = 0; d < dice; d++) draw_shadow(l.x[d], floor_y(l, d), l.size, f.bounce[d]);
+  for (int d = 0; d < dice; d++) {
+    if (h.die_held(d)) draw_die3d(hand_view(h, d, l));
+    else draw_die3d({solid, tumble_at(f.tumble[d], f.rest[d], f.time), l.x[d], l.y[d] - f.bounce[d], float(l.size),
+                     false, f.labels[d % 2]});
+  }
+}
+
 // Roll every die that is not held: the results are drawn first, then each die
 // tumbles about a random axis and slows down to rest on its result face.
 static void roll(Hand &h) {
@@ -630,7 +707,9 @@ static void roll(Hand &h) {
     hops[d] = uniform(1.5f, 2.5f);  // bounce rhythm
   }
   const Layout l = layout(h.type, h.n);
-  labels_for(h.type);
+  // Built here, on core 0: the frames only read them.
+  prepare_solid(t.solid);
+  RollFrame frame{&h, &l, rest, tumble, nullptr, {labels_for(h.type, 0), labels_for(h.type, 1)}, 0};
 
   const uint32_t start = now_ms();
   uint32_t frames = 0, draw_us = 0, max_us = 0;
@@ -640,13 +719,9 @@ static void roll(Hand &h) {
     float bounce[MAX_DICE];
     for (int d = 0; d < dice; d++)
       bounce[d] = h.die_held(d) ? LIFT : 12 * fabsf(sinf(float(M_PI) * hops[d] * time)) * (1 - time);
-    draw_felt();
-    for (int d = 0; d < dice; d++) draw_shadow(l.x[d], floor_y(l, d), l.size, bounce[d]);
-    for (int d = 0; d < dice; d++) {
-      if (h.die_held(d)) draw_die3d(hand_view(h, d, l));
-      else draw_die3d({t.solid, tumble_at(tumble[d], rest[d], time), l.x[d], l.y[d] - bounce[d], float(l.size), false,
-                       labels_for(h.type, d)});
-    }
+    frame.bounce = bounce;
+    frame.time = time;
+    draw_split(draw_roll_frame, &frame, l.split);
     const uint32_t us = uint32_t(time_us_64() - t0);
     draw_us += us;
     max_us = us > max_us ? us : max_us;
@@ -727,6 +802,7 @@ int main() {
   rng_state = get_rand_32() | 1;
 
   display_init();
+  core1_start();
   gfx.set_font("bitmap8");
   render_felt(FELT_TOP, FELT_BOTTOM, 1234);
 

@@ -151,7 +151,8 @@ float face_coverage(const FaceEdges &e, float px, float py) {
 // only those near a silhouette edge get the anti-aliasing calculation.
 void fill_face(const FaceEdges &e, uint16_t color) {
   const uint16_t solid = swap(color);
-  const int ya = std::max(0, int(floorf(e.y0)) - 1), yb = std::min(HEIGHT - 1, int(ceilf(e.y1)) + 1);
+  const Band band = current_band();
+  const int ya = std::max(band.y0, int(floorf(e.y0)) - 1), yb = std::min(band.y1 - 1, int(ceilf(e.y1)) + 1);
   for (int y = ya; y <= yb; y++) {
     const float py = y + 0.5f;
     float lo = -1e9f, hi = 1e9f, full_lo = -1e9f, full_hi = 1e9f;  // pixel-centre x ranges
@@ -226,7 +227,8 @@ void draw_label(const Projected &p, const FaceEdges &edges, const DieView &v, in
     x0 = std::min(x0, sx); x1 = std::max(x1, sx);
     y0 = std::min(y0, sy); y1 = std::max(y1, sy);
   }
-  const int ya = std::max(0, int(floorf(y0))), yb = std::min(HEIGHT - 1, int(ceilf(y1)));
+  const Band band = current_band();
+  const int ya = std::max(band.y0, int(floorf(y0))), yb = std::min(band.y1 - 1, int(ceilf(y1)));
   const int xa = std::max(0, int(floorf(x0))), xb = std::min(WIDTH - 1, int(ceilf(x1)));
   for (int y = ya; y <= yb; y++)
     for (int x = xa; x <= xb; x++) {
@@ -246,12 +248,21 @@ void draw_label(const Projected &p, const FaceEdges &edges, const DieView &v, in
 void draw_shadow(float cx, float floor_y, float size, float height_above) {
   const float f = 1 - 0.4f * std::min(1.f, std::max(0.f, height_above) / size);
   const float rx = 0.4f * size * f, ry = 0.11f * size * f, alpha = 0.5f * f;
-  for (int y = int(floor_y - ry) - 1; y <= int(floor_y + ry) + 1; y++)
+  const Band band = current_band();
+  const int ya = std::max(band.y0, int(floor_y - ry) - 1), yb = std::min(band.y1 - 1, int(floor_y + ry) + 1);
+  for (int y = ya; y <= yb; y++)
     for (int x = int(cx - rx) - 1; x <= int(cx + rx) + 1; x++) {
       const float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - floor_y) / ry;
       const float a = alpha * smoothstep(1.0f, 0.4f, sqrtf(dx * dx + dy * dy));
       if (a > 0) blend_px(x, y, SHADOW, int(a * 256));
     }
+}
+
+void prepare_solid(Solid s) {
+  model(s);
+  rest_extent(s);
+  adjacency(s);
+  front_light();
 }
 
 void draw_die3d(const DieView &v) {

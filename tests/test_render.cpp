@@ -2,9 +2,12 @@
 #include "check.hpp"
 
 #include <cstdlib>
+#include <cstring>
 
 static uint16_t buffer[WIDTH * HEIGHT];
 uint16_t *fb = buffer;
+static Band band = {0, HEIGHT};
+Band current_band() { return band; }
 
 static const uint16_t BG = rgb(10, 40, 60);
 
@@ -70,10 +73,53 @@ static void test_cursor_ring() {
   CHECK(near(px(int(left) - 2, 67), CURSOR, 24));  // 2 px outside the die's left edge
 }
 
+// A rolling frame: felt, shadows, then dice, one of them lifted and one
+// tumbled, across the whole width.
+static void draw_frame(const LabelSet *labels) {
+  draw_felt();
+  const float size = HEIGHT * 0.45f, cy = HEIGHT * 0.5f;
+  const float xs[] = {WIDTH * 0.2f, WIDTH * 0.5f, WIDTH * 0.8f};
+  for (float x : xs) draw_shadow(x, cy + 0.45f * size, size, 0);
+  const Model &m = model(Solid::Icosa);
+  draw_die3d({Solid::Icosa, rest_orientation(*face_with_value(m, 20)), xs[0], cy, size, false, labels});
+  draw_die3d({Solid::Icosa, rest_orientation(*face_with_value(m, 7)), xs[1], cy - 9, size, true, labels});
+  draw_die3d({Solid::Icosa, tumble_at({{0.6f, 0.8f, 0}, 9.0f}, rest_orientation(*face_with_value(m, 3)), 0.4f),
+              xs[2], cy - 5, size, false, labels});
+}
+
+// Two cores each draw one band of the frame; together they must give exactly
+// the frame drawn whole, wherever the split falls (through a die too).
+static void test_bands_match_whole_frame() {
+  static LabelSet labels;
+  build_labels(labels, TYPES[6]);  // D20
+  render_felt(FELT_TOP, FELT_BOTTOM, 1234);
+  static uint16_t whole[WIDTH * HEIGHT];
+  band = {0, HEIGHT};
+  draw_frame(&labels);
+  memcpy(whole, buffer, sizeof(buffer));
+  for (int split : {1, HEIGHT / 3, HEIGHT / 2, HEIGHT / 2 + 1, HEIGHT - 1}) {
+    clear();
+    band = {0, split};
+    draw_frame(&labels);
+    band = {split, HEIGHT};
+    draw_frame(&labels);
+    CHECK(memcmp(whole, buffer, sizeof(buffer)) == 0);
+  }
+  // And each band leaves the other alone.
+  clear();
+  band = {0, HEIGHT / 2};
+  draw_frame(&labels);
+  bool untouched = true;
+  for (int i = WIDTH * (HEIGHT / 2); i < WIDTH * HEIGHT; i++) untouched &= buffer[i] == swap(BG);
+  CHECK(untouched);
+  band = {0, HEIGHT};
+}
+
 int main() {
   test_face_and_background();
   test_silhouette_blended();
   test_label_ink();
   test_cursor_ring();
+  test_bands_match_whole_frame();
   return check_result();
 }
